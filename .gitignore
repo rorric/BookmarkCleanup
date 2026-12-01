@@ -1,0 +1,6 @@
+.venv/
+__pycache__/
+*.pyc
+output/
+input/Bookmarks_work.json
+.pytest_cache/

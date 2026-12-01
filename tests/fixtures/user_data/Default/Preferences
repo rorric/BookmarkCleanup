@@ -1,0 +1,8 @@
+{
+  "profile": {
+    "name": "Person 1"
+  },
+  "account_info": [
+    {"email": "person1@gmail.com"}
+  ]
+}
