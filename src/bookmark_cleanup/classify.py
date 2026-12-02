@@ -11,18 +11,20 @@ import json
 import re
 from urllib.parse import quote, urlsplit
 
+import aiohttp
 from bs4 import BeautifulSoup
 
-from config import (
+from .config import (
     ANNOUNCE_PHRASES,
     ANNOUNCE_WORDS,
     LOW_PARKED_WORDS,
     PARKED_HOSTS,
     PARKED_PHRASES,
+    USER_AGENT,
     WAYBACK_DELAY,
     wayback_path,
 )
-from liveness import LivenessResult
+from .liveness import LivenessResult
 
 _META_REFRESH = re.compile(
     r"""http-equiv\s*=\s*["']?refresh["']?[^>]*content\s*=\s*["']?[^;'>]*;\s*url\s*=\s*([^"' >]+)""",
@@ -96,29 +98,29 @@ def classify_one(
     html: str = "",
     wayback_lookup=None,
 ) -> None:
-    """Mutate *item* in place with corner-case flags / URL updates / salvage.
-
-    ``wayback_lookup`` is an async callable ``(url) -> (wayback_url|None)``; when the
-    item is dead it is awaited by the caller beforehand and passed via ``item.wayback_url``.
-    """
+    """Mutate *item* in place with corner-case flags / URL updates / salvage."""
     status = live.status
     item.http_status = status
+    item.content_type = live.content_type
     item.final_url = live.final_url or item.url
 
     # ---- dead on transport / 404 / 410 -> salvage handled by caller
     if status == 0 or status in (404, 410):
-        item.flags.append("Dead")
+        if "Dead" not in item.flags:
+            item.flags.append("Dead")
         return
 
     # ---- 403 / 429 -> manual review (no salvage)
     if status in (403, 429):
-        item.flags.append("Blocked")
+        if "Blocked" not in item.flags:
+            item.flags.append("Blocked")
         return
 
     # ---- parked lander (200 OK) -> dead + salvage
     if live.ok and html and _is_parked(item.url, html):
-        item.flags.append("Parked")
-        item.flags.append("Dead")
+        for flag in ("Parked", "Dead"):
+            if flag not in item.flags:
+                item.flags.append(flag)
         return
 
     # ---- auto-jump: meta refresh / JS location on a 200 page
@@ -160,19 +162,21 @@ def _redirected_to_root(original: str, final: str) -> bool:
 
 
 # --------------------------------------------------------------------------- wayback
-async def fetch_wayback(session, url: str) -> str | None:
-    """Query the Availability API; return a ``200`` snapshot URL or ``None``."""
+async def fetch_wayback_with_hit(session: aiohttp.ClientSession, url: str) -> tuple[str | None, bool]:
+    """Query the Availability API; return ``(snapshot_url_or_None, from_cache)``."""
     cached = wayback_path(url)
     if cached.exists():
         try:
-            return json.loads(cached.read_text(encoding="utf-8")).get("url")
+            return json.loads(cached.read_text(encoding="utf-8")).get("url"), True
         except (json.JSONDecodeError, OSError):
             pass
+
+    headers = {"User-Agent": USER_AGENT}
 
     async def _query(u: str) -> str | None:
         api = f"https://archive.org/wayback/available?url={quote(u, safe='')}"
         try:
-            async with session.get(api, timeout=aiohttp_timeout()) as r:
+            async with session.get(api, headers=headers, timeout=aiohttp.ClientTimeout(total=15)) as r:
                 if r.status != 200:
                     return None
                 data = await r.json()
@@ -185,17 +189,17 @@ async def fetch_wayback(session, url: str) -> str | None:
 
     result = await _query(url)
     if result is None:
-        # Retry once with all query params stripped.
         base = urlsplit(url)
         stripped = base._replace(query="").geturl()
-        await asyncio.sleep(WAYBACK_DELAY)
-        result = await _query(stripped)
+        if stripped != url:
+            await asyncio.sleep(WAYBACK_DELAY)
+            result = await _query(stripped)
 
     cached.write_text(json.dumps({"url": result}), encoding="utf-8")
+    return result, False
+
+
+async def fetch_wayback(session: aiohttp.ClientSession, url: str) -> str | None:
+    """Query the Availability API; return a ``200`` snapshot URL or ``None``."""
+    result, _ = await fetch_wayback_with_hit(session, url)
     return result
-
-
-def aiohttp_timeout():
-    import aiohttp
-
-    return aiohttp.ClientTimeout(total=15)

@@ -1,0 +1,196 @@
+"""Two-pass orchestrator for the BookmarkCleanup pipeline.
+
+Pass 1 (default): Phases 1-2 -> writes classification_report.csv + proposed tree, prints a
+summary, exits 0 ("review needed").
+
+Pass 2 (``--approve``): re-runs the (cached) pipeline, honors any manual edits made in
+``output/classification_report.csv``, and generates Phase 3 outputs (Obsidian Markdown +
+clean Edge bookmarks HTML).
+
+Never writes outside the project folder; never modifies live Edge files or the Favorites bar.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import datetime as _dt
+import json
+import sys
+from pathlib import Path
+
+import aiohttp
+
+from . import (
+    bookmarks_export,
+    classify,
+    config,
+    liveness,
+    normalize,
+    obsidian,
+    profile_detect,
+    report,
+    taxonomy,
+    triage,
+)
+from .config import PROGRESS_FILE, default_edge_data_dir, ensure_dirs
+
+
+def _log(msg: str) -> None:
+    print(msg, file=sys.stderr, flush=True)
+
+
+async def _load_html(session: aiohttp.ClientSession, url: str) -> str:
+    return await liveness.fetch_html(session, url)
+
+
+def _is_non_html_content(content_type: str) -> bool:
+    ctype = (content_type or "").split(";")[0].strip().lower()
+    if not ctype:
+        return False
+    return any(ctype.startswith(p) for p in (*config.DOCUMENT_CONTENT_TYPES, *config.MEDIA_CONTENT_PREFIXES))
+
+
+def _confirm_profile(chosen: profile_detect.Profile, auto_yes: bool) -> bool:
+    if auto_yes or not sys.stdin.isatty():
+        return True
+    ans = input(
+        f"Proceed with profile {chosen.folder!r} "
+        f"({chosen.bookmark_count} bookmarks, name={chosen.name!r})? [Y/n]: "
+    ).strip().lower()
+    return ans in ("", "y", "yes")
+
+
+async def run(
+    approve: bool,
+    profile: str | None,
+    edge_data_dir: Path,
+    force: bool,
+    auto_yes: bool = False,
+) -> int:
+    ensure_dirs()
+
+    # ---- Phase 1.1: detect + select + confirm + copy profile
+    profiles = profile_detect.detect_profiles(edge_data_dir)
+    if not profiles:
+        _log(f"No Edge profiles found under {edge_data_dir}")
+        return 2
+    _log(profile_detect.format_profiles_table(profiles))
+    try:
+        chosen = profile_detect.select_profile(profiles, explicit=profile)
+    except RuntimeError as exc:
+        _log(str(exc))
+        return 2
+    if not _confirm_profile(chosen, auto_yes=auto_yes):
+        _log("Aborted by user.")
+        return 1
+    _log(f"Using profile {chosen.folder} ({chosen.bookmark_count} bookmarks)")
+    work = profile_detect.copy_profile_file(edge_data_dir, chosen, force=force)
+
+    # ---- Phase 1.2: normalize + exclude bar
+    items, bar_excluded = normalize.load_and_normalize(str(work))
+    _log(f"Normalized {len(items)} links (bar-excluded {bar_excluded})")
+
+    # ---- Phase 1.3: liveness
+    def prog(done: int, total: int) -> None:
+        if done % 25 == 0 or done == total:
+            _log(f"  liveness {done}/{total}")
+
+    live = await liveness.check_all([it.url for it in items], progress_cb=prog)
+
+    # ---- Phase 1.4/1.5 + 2.1: classify + triage (needs HTML)
+    connector = aiohttp.TCPConnector(limit=config.MAX_CONCURRENCY, ssl=False)
+    async with aiohttp.ClientSession(connector=connector) as session:
+        # First pass: classify corner cases (no html needed for status-only).
+        for it in items:
+            classify.classify_one(it, live[it.url], html="")
+
+        # Determine which need HTML (200 OK, not blocked, not non-HTML binary/PDF).
+        need_html = [
+            it
+            for it in items
+            if live[it.url].ok
+            and "Blocked" not in it.flags
+            and not _is_non_html_content(live[it.url].content_type)
+        ]
+        for it in need_html:
+            html = await _load_html(session, it.final_url or it.url)
+            classify.classify_one(it, live[it.url], html=html)
+
+        # Wayback salvage for dead items.
+        dead = [it for it in items if "Dead" in it.flags]
+        for it in dead:
+            wb, from_cache = await classify.fetch_wayback_with_hit(session, it.original_url)
+            if wb:
+                it.wayback_url = wb
+                it.title_final = f"[Archived] {it.title}"
+                if "Archived" not in it.flags:
+                    it.flags.append("Archived")
+            if not from_cache:
+                await asyncio.sleep(config.WAYBACK_DELAY)
+
+        # Triage with HTML (final or wayback) and follow pagination links.
+        for it in items:
+            if it.bucket:
+                continue
+            url = it.wayback_url or it.final_url or it.url
+            html = "" if _is_non_html_content(it.content_type) else await _load_html(session, url)
+            await triage.triage_with_pagination(it, html, lambda u: _load_html(session, u))
+
+    # ---- Phase 2.2: taxonomy
+    taxonomy.assign_categories(items)
+
+    # In --approve mode, honor any manual edits made in classification_report.csv.
+    if approve and config.CLASSIFICATION_REPORT.exists():
+        overridden = report.apply_report_overrides(items)
+        if overridden:
+            _log(f"Applied {overridden} manual override(s) from {config.CLASSIFICATION_REPORT.name}")
+
+    tree = taxonomy.build_tree(items)
+
+    # ---- Phase 2.3: report + checkpoint
+    if not approve or not config.CLASSIFICATION_REPORT.exists():
+        report.write_report(items)
+    print(report.summarize(items, bar_excluded))
+    print(report.proposed_tree_text(tree))
+    _write_progress(items)
+
+    if not approve:
+        print("\nReview output/classification_report.csv and the tree above.")
+        print("Re-run with --approve to generate final outputs.")
+        return 0
+
+    # ---- Phase 3: final outputs
+    clipped = _dt.date.today().isoformat()
+    articles = [it for it in items if it.bucket == "ARTICLE"]
+    connector = aiohttp.TCPConnector(limit=config.MAX_CONCURRENCY, ssl=False)
+    async with aiohttp.ClientSession(connector=connector) as session:
+        notes = await obsidian.build_notes(session, articles, clipped)
+    _log(f"Wrote {len(notes)} Obsidian notes")
+
+    extra = {
+        "MANUAL_REVIEW": [it for it in items if it.bucket == "MANUAL_REVIEW"],
+        "Dead_Unarchived": [it for it in items if it.bucket == "Dead_Unarchived"],
+    }
+    bookmarks_export.render(tree, extra)
+    _log(f"Wrote {config.BOOKMARKS_CLEAN_HTML}")
+    print("\nDone. Outputs in output/.")
+    return 0
+
+
+def _write_progress(items) -> None:
+    with config.path_guard(PROGRESS_FILE).open("w", encoding="utf-8") as fh:
+        for it in items:
+            fh.write(json.dumps(it.__dict__, ensure_ascii=False) + "\n")
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="Clean personal Edge bookmarks (never the Favorites bar).")
+    ap.add_argument("--approve", action="store_true", help="run Phase 3 after review")
+    ap.add_argument("--profile", help="profile folder name (e.g. Default, Profile 1)")
+    ap.add_argument("--edge-data-dir", type=Path, help="override Edge User Data dir")
+    ap.add_argument("--force", action="store_true", help="re-copy backup even if it exists")
+    ap.add_argument("-y", "--yes", action="store_true", help="skip interactive profile confirmation")
+    args = ap.parse_args(argv)
+
+    edge = args.edge_data_dir or default_edge_data_dir()
+    return asyncio.run(run(args.approve, args.profile, edge, args.force, auto_yes=args.yes))

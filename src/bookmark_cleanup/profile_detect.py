@@ -12,11 +12,23 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from config import BOOKMARKS_BACKUP, BOOKMARKS_WORK, default_edge_data_dir, path_guard
+from .config import BOOKMARKS_BACKUP, BOOKMARKS_WORK, default_edge_data_dir, path_guard
 
-# Corporate / school email domains hint at a *work* profile (lower score).
+# Corporate / school email substrings hint at a *work* profile (lower score).
 WORK_EMAIL_HINTS = (
     "corp", "work", "company", "internal", "local", "site", "intranet",
+)
+
+# Common consumer email domains hint at a *personal* profile (higher score).
+PERSONAL_EMAIL_DOMAINS = (
+    "gmail.com",
+    "outlook.com",
+    "hotmail.com",
+    "live.com",
+    "icloud.com",
+    "proton.me",
+    "protonmail.com",
+    "yahoo.com",
 )
 
 
@@ -73,11 +85,16 @@ def _score(profile: Profile) -> None:
     # Closer to the middle of 600-800 scores higher.
     s += max(0.0, 3.0 - abs(profile.bookmark_count - 700) / 100.0)
     email = profile.account_email.lower()
-    if email and not any(h in email for h in WORK_EMAIL_HINTS):
-        s += 2.0
-    if any(h in email for h in WORK_EMAIL_HINTS):
-        s -= 3.0
-        profile.notes.append("looks like a work account")
+    if email:
+        domain = email.split("@", 1)[1] if "@" in email else ""
+        if domain in PERSONAL_EMAIL_DOMAINS:
+            s += 3.0
+            profile.notes.append("personal email domain")
+        elif any(h in email for h in WORK_EMAIL_HINTS):
+            s -= 3.0
+            profile.notes.append("looks like a work account")
+        else:
+            s += 1.0
     profile.score = s
 
 
@@ -105,14 +122,26 @@ def detect_profiles(edge_data_dir: Path | None = None) -> list[Profile]:
     return profiles
 
 
+def format_profiles_table(profiles: list[Profile]) -> str:
+    """Format detected profiles for display and confirmation."""
+    lines = ["Detected Edge profiles:"]
+    for p in profiles:
+        note_str = f" [{', '.join(p.notes)}]" if p.notes else ""
+        lines.append(
+            f"  {p.folder}: {p.bookmark_count} bookmarks, "
+            f"name={p.name!r}, email={p.account_email!r}, score={p.score:.1f}{note_str}"
+        )
+    return "\n".join(lines)
+
+
 def select_profile(
     profiles: list[Profile], explicit: str | None = None
 ) -> Profile:
     """Pick the personal profile.
 
     ``explicit`` (folder name from ``--profile``) wins. Otherwise auto-select only if
-    there is a single strong personal candidate; if ambiguous, raise ``RuntimeError``
-    with the list so the caller can exit 2 and ask the user to pass ``--profile``.
+    there is a single strong personal candidate (or a single profile overall); if
+    ambiguous, raise ``RuntimeError`` so the caller can ask the user to pass ``--profile``.
     """
     if explicit:
         for p in profiles:

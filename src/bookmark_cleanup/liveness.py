@@ -9,15 +9,15 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import dataclass, field
-from pathlib import Path
 
 import aiohttp
 
-from config import (
-    LIVENESS_CACHE,
+from .config import (
+    HTML_CACHE_MAX_BYTES,
     MAX_CONCURRENCY,
     REQUEST_TIMEOUT,
     USER_AGENT,
+    html_path,
     liveness_path,
 )
 
@@ -52,6 +52,28 @@ def _cache_write(url: str, res: LivenessResult) -> None:
     p.write_text(json.dumps(res.__dict__), encoding="utf-8")
 
 
+async def fetch_html(session: aiohttp.ClientSession, url: str) -> str:
+    """Fetch HTML for *url* using the disk cache and consistent browser headers."""
+    cached = html_path(url)
+    if cached.exists():
+        return cached.read_text(encoding="utf-8", errors="ignore")
+    headers = {"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml,*/*;q=0.8"}
+    try:
+        async with session.get(url, headers=headers, timeout=aiohttp.ClientTimeout(total=20)) as r:
+            if r.status == 200:
+                ctype = r.headers.get("Content-Type", "").lower()
+                if ctype and "html" not in ctype and "xml" not in ctype and "text/" not in ctype:
+                    return ""
+                raw = await r.read()
+                if len(raw) <= HTML_CACHE_MAX_BYTES:
+                    text = raw.decode("utf-8", errors="ignore")
+                    cached.write_text(text, encoding="utf-8")
+                    return text
+    except Exception:
+        pass
+    return ""
+
+
 async def _fetch(session: aiohttp.ClientSession, url: str) -> LivenessResult:
     res = LivenessResult(url=url)
     headers = {"User-Agent": USER_AGENT, "Accept": "*/*"}
@@ -69,6 +91,11 @@ async def _fetch(session: aiohttp.ClientSession, url: str) -> LivenessResult:
                     res.content_type = g.headers.get("Content-Type", "")
                     res.redirect_chain = [h.headers.get("Location", "") for h in g.history]
                     res.final_url = str(g.url)
+                    if 200 <= g.status < 300 and "html" in res.content_type.lower():
+                        raw = await g.read()
+                        if len(raw) <= HTML_CACHE_MAX_BYTES:
+                            text = raw.decode("utf-8", errors="ignore")
+                            html_path(res.final_url or url).write_text(text, encoding="utf-8")
     except asyncio.TimeoutError:
         res.error = "timeout"
     except aiohttp.ClientError as exc:

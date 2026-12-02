@@ -1,4 +1,4 @@
-"""End-to-end pass-1 run against fixtures with a fully mocked network.
+"""End-to-end pass-1 + pass-2 run against fixtures with a fully mocked network.
 
 Verifies the two-pass control flow: pass 1 writes the report + tree and returns 0
 without generating Phase 3 outputs; pass 2 (--approve) generates them.
@@ -6,20 +6,19 @@ without generating Phase 3 outputs; pass 2 (--approve) generates them.
 from __future__ import annotations
 
 import asyncio
+import shutil
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-import aiohttp  # noqa: E402
-import config  # noqa: E402
-import liveness  # noqa: E402
-import main as orchestrator  # noqa: E402
+from bookmark_cleanup import classify, cli as orchestrator, config, liveness  # noqa: E402
 
 FIX = Path(__file__).resolve().parent / "fixtures"
 
 # Mock page bodies keyed by URL substring.
 BODIES = {
+    "blog.example.com/post/hello/2": "<html><body><article>" + ("more " * 200) + "</article></body></html>",
     "blog.example.com/post/hello": "<html><head><link rel='next' href='/post/hello/2'></head><body><article>"
     + ("word " * 300)
     + "</article></body></html>",
@@ -43,7 +42,9 @@ async def fake_check_all(urls, progress_cb=None):
     for u in urls:
         host = u.split("/")[2] if "://" in u else ""
         status = STATUSES.get(host, 200)
-        results[u] = liveness.LivenessResult(url=u, status=status, final_url=u, redirect_chain=[])
+        results[u] = liveness.LivenessResult(
+            url=u, status=status, final_url=u, redirect_chain=[], content_type="text/html"
+        )
         if progress_cb:
             progress_cb(len(results), len(urls))
     return results
@@ -56,27 +57,27 @@ async def fake_load_html(session, url):
     return ""
 
 
-async def fake_fetch_wayback(session, url):
-    return None
+async def fake_fetch_wayback_with_hit(session, url):
+    return None, True
 
 
 def run_pass(approve: bool) -> int:
-    # Patch network-touching functions.
     liveness.check_all = fake_check_all
+    liveness.fetch_html = fake_load_html
     orchestrator._load_html = fake_load_html
-    import classify
-
-    classify.fetch_wayback = fake_fetch_wayback
-    return asyncio.run(orchestrator.run(approve, None, FIX / "user_data", force=True))
+    classify.fetch_wayback_with_hit = fake_fetch_wayback_with_hit
+    return asyncio.run(orchestrator.run(approve, None, FIX / "user_data", force=True, auto_yes=True))
 
 
 def main():
-    # Clean any artifacts from prior unit-test runs.
-    import shutil
-
-    for p in (config.OUTPUT_DIR,):
-        if p.exists():
-            shutil.rmtree(p)
+    if config.OUTPUT_DIR.exists():
+        for child in config.OUTPUT_DIR.iterdir():
+            if child.name == ".gitkeep":
+                continue
+            if child.is_dir():
+                shutil.rmtree(child)
+            else:
+                child.unlink()
     config.ensure_dirs()
 
     rc1 = run_pass(approve=False)

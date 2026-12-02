@@ -11,7 +11,7 @@ import json
 from dataclasses import dataclass, field
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from config import (
+from .config import (
     BOOKMARKS_WORK,
     PROTECTED_PARAMS,
     TRACKING_PARAMS,
@@ -29,6 +29,7 @@ class BookmarkItem:
     # populated by later phases
     final_url: str = ""
     http_status: int = 0
+    content_type: str = ""
     flags: list[str] = field(default_factory=list)
     bucket: str = ""  # BOOKMARK / ARTICLE / MANUAL_REVIEW / Dead_Unarchived
     category: str = ""
@@ -137,7 +138,7 @@ def load_and_normalize(work_file: str = str(BOOKMARKS_WORK)) -> tuple[list[Bookm
             try:
                 if int(date_added) < int(existing.date_added):
                     existing.date_added = date_added
-                    existing.original_folder = folder
+                    existing.original_folder = folder or "(root)"
             except ValueError:
                 pass
             continue

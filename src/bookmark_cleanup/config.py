@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 
 # --------------------------------------------------------------------------- paths
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
 INPUT_DIR = PROJECT_ROOT / "input"
 SCRIPTS_DIR = PROJECT_ROOT / "scripts"
@@ -81,6 +81,7 @@ def default_edge_data_dir() -> Path:
 # --------------------------------------------------------------------------- http
 MAX_CONCURRENCY = 10
 REQUEST_TIMEOUT = 10.0  # seconds
+HTML_CACHE_MAX_BYTES = 5 * 1024 * 1024  # 5 MB ceiling for caching GET bodies
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 Edg/124.0.0.0"
@@ -89,6 +90,7 @@ WAYBACK_DELAY = 0.5  # polite delay between availability requests
 MAX_PAGES = 10  # pagination stitch limit
 LOW_PARKED_WORDS = 50  # parked lander word-count ceiling
 ANNOUNCE_WORDS = 120  # announcement-page word-count ceiling
+JS_SHELL_WORDS = 35  # empty SPA / JS shell word-count ceiling
 
 # --------------------------------------------------------------------------- urls
 # Hosts that indicate a parked / for-sale lander.
@@ -147,6 +149,16 @@ PROTECTED_PARAMS = {
     "locale",
 }
 
+# Non-HTML content-type prefixes routed directly to BOOKMARK.
+DOCUMENT_CONTENT_TYPES = (
+    "application/pdf",
+)
+MEDIA_CONTENT_PREFIXES = (
+    "image/",
+    "video/",
+    "audio/",
+)
+
 # --------------------------------------------------------------------------- triage
 # DOM/class signatures that identify multi-chapter online books (kept as BOOKMARK).
 BOOK_SIGNATURES = {
@@ -167,33 +179,78 @@ CATEGORIES = (
     "Lifestyle & Reference",
 )
 
-# Keyword hints mapping original-folder / content tokens to a category.
-CATEGORY_KEYWORDS = {
+# Domain-level hints mapping host suffixes/substrings to a category.
+DOMAIN_CATEGORY_HINTS: dict[str, tuple[str, ...]] = {
     "Academic & Research": (
-        "research", "paper", "journal", "thesis", "study", "course", "lecture",
-        "book", "manual", "docs", "documentation", "wiki", "edu", "science",
+        "arxiv.org", "scholar.google.", "doi.org", "sciencedirect.com",
+        "springer.com", "ieee.org", "acm.org", "jstor.org", "pubmed.ncbi.nlm.nih.gov",
+        "researchgate.net", "semanticscholar.org", "coursera.org", "edx.org",
+        "mit.edu", "stanford.edu", "readthedocs.io", "bookdown.org",
     ),
     "Anime, Manga & Novels": (
-        "anime", "manga", "novel", "light novel", "webtoon", "manhwa", "doujin",
-        "chapter", "episode", "read",
+        "myanimelist.net", "anilist.co", "mangadex.org", "novelupdates.com",
+        "syosetu.com", "kakuyomu.jp", "webtoons.com", "crunchyroll.com",
+        "anilist.", "kitsu.io", "anime-planet.com",
     ),
     "Dev, AI & Data Tools": (
-        "dev", "code", "github", "gitlab", "ai", "ml", "data", "tool", "api",
-        "python", "javascript", "stack", "notebook", "model", "dataset",
+        "github.com", "gitlab.com", "bitbucket.org", "huggingface.co",
+        "stackoverflow.com", "pypi.org", "npmjs.com", "kaggle.com",
+        "openai.com", "anthropic.com", "colab.research.google.com",
+        "jupyter.org", "docker.com", "kubernetes.io", "mozilla.org",
     ),
     "Web Utilities & Services": (
-        "util", "tool", "converter", "generator", "service", "app", "web",
-        "online", "calc", "editor", "compress", "pdf",
+        "archive.org", "virustotal.com", "regex101.com", "canva.com",
+        "figma.com", "notion.so", "excalidraw.com", "draw.io", "diagrams.net",
+        "ilovepdf.com", "smallpdf.com", "remove.bg", "tinypng.com",
     ),
     "Lifestyle & Reference": (
-        "life", "recipe", "travel", "health", "fitness", "news", "blog",
-        "reference", "wiki", "dict", "shop", "finance",
+        "wikipedia.org", "wikihow.com", "reddit.com", "youtube.com",
+        "imdb.com", "goodreads.com", "amazon.", "booking.com",
     ),
 }
 
-# Subfolder merge threshold.
+# Keyword hints mapping original-folder / title / tag tokens to a category (word-boundary matched).
+CATEGORY_KEYWORDS = {
+    "Academic & Research": (
+        "research", "paper", "journal", "thesis", "study", "course", "lecture",
+        "book", "manual", "docs", "documentation", "edu", "science", "academic",
+        "university", "textbook",
+    ),
+    "Anime, Manga & Novels": (
+        "anime", "manga", "novel", "light novel", "webtoon", "manhwa", "manhua",
+        "doujin", "chapter", "episode", "otaku", "vtuber",
+    ),
+    "Dev, AI & Data Tools": (
+        "dev", "code", "coding", "github", "gitlab", "ai", "ml", "llm", "data",
+        "api", "python", "javascript", "typescript", "rust", "stack", "notebook",
+        "model", "dataset", "programming", "software", "cli", "docker",
+    ),
+    "Web Utilities & Services": (
+        "utility", "utilities", "converter", "generator", "service", "dashboard",
+        "calc", "calculator", "editor", "compress", "pdf", "formatter", "viewer",
+    ),
+    "Lifestyle & Reference": (
+        "life", "lifestyle", "recipe", "travel", "health", "fitness", "news",
+        "blog", "reference", "wiki", "dict", "dictionary", "shop", "finance",
+        "music", "gaming", "game",
+    ),
+}
+
+# Generic folder names to skip when building subfolders below the top-level category.
+GENERIC_FOLDER_NAMES = {
+    "",
+    "(root)",
+    "new folder",
+    "favorites",
+    "other favorites",
+    "bookmarks",
+    "imported",
+    "misc",
+}
+
+# Subfolder merge threshold & max tree depth (Category -> Subfolder -> Sub-subfolder).
 MIN_LINKS_PER_SUBFOLDER = 4
-MAX_TREE_DEPTH = 2
+MAX_TREE_DEPTH = 3
 
 
 # --------------------------------------------------------------------------- cache
