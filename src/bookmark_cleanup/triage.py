@@ -29,9 +29,22 @@ _APP_HINTS = (
     "app", "tool", "dashboard", "portal", "editor", "player", "stream",
     "download", "convert", "generator", "calculator", "viewer",
 )
+_LOGIN_PHRASES = (
+    "authentication required",
+    "login required",
+    "please log in",
+    "please login",
+    "please sign in",
+    "sign in to continue",
+    "sign in to access",
+    "log in to continue",
+    "log in to access",
+    "you must be logged in",
+)
 
 _ARTICLE_RES = [re.compile(rf"\b{re.escape(h)}\b") for h in _ARTICLE_HINTS]
 _APP_RES = [re.compile(rf"\b{re.escape(h)}\b") for h in _APP_HINTS]
+_LOGIN_RES = [re.compile(rf"\b{re.escape(h)}\b") for h in _LOGIN_PHRASES]
 
 
 def _soup(html: str) -> BeautifulSoup | None:
@@ -70,6 +83,18 @@ def _is_js_shell(soup: BeautifulSoup, raw_html: str, words: int) -> bool:
     if words < 20 and len(soup.find_all("script")) >= 2:
         return True
     return False
+
+
+def _is_login_wall(soup: BeautifulSoup, body_text: str) -> bool:
+    """Detect password forms and explicit login prompts without matching site chrome."""
+    if soup.find("input", attrs={"type": re.compile(r"^password$", re.I)}):
+        return True
+    text = body_text.lower()
+    if any(rx.search(text) for rx in _LOGIN_RES):
+        return True
+    return len(text.split()) < JS_SHELL_WORDS and bool(
+        re.search(r"\b(?:sign in|log in|login)\b", text)
+    )
 
 
 def find_next_link(soup: BeautifulSoup, base_url: str) -> str | None:
@@ -162,6 +187,13 @@ def _triage_core(item, html: str) -> bool:
 
     body_text = _clean_text(soup)
     words = len(body_text.split())
+
+    if _is_login_wall(soup, body_text):
+        item.bucket = "MANUAL_REVIEW"
+        if "Login Wall" not in item.flags:
+            item.flags.append("Login Wall")
+        item.confidence = 0.95
+        return False
 
     if _is_js_shell(soup, html, words):
         item.bucket = "MANUAL_REVIEW"

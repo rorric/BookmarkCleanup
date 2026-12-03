@@ -129,7 +129,9 @@ def classify_one(
         if target:
             item.flags.append("Redirected")
             item.flags.append(f"Redirected from {item.url}")
+            item.flags.append("Manual Jump")
             item.final_url = target
+            item.bucket = "MANUAL_REVIEW"
             return
 
     # ---- deep URL redirected to a generic root -> treat original as dead
