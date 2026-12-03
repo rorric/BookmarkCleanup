@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from bookmark_cleanup import classify, cli as orchestrator, config, liveness  # noqa: E402
+from bookmark_cleanup import classify, cli as orchestrator, config, liveness, obsidian  # noqa: E402
 
 FIX = Path(__file__).resolve().parent / "fixtures"
 
@@ -64,6 +64,7 @@ async def fake_fetch_wayback_with_hit(session, url):
 def run_pass(approve: bool) -> int:
     liveness.check_all = fake_check_all
     liveness.fetch_html = fake_load_html
+    obsidian.fetch_html = fake_load_html
     orchestrator._load_html = fake_load_html
     classify.fetch_wayback_with_hit = fake_fetch_wayback_with_hit
     return asyncio.run(orchestrator.run(approve, None, FIX / "user_data", force=True, auto_yes=True))
