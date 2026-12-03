@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bookmark-cleanup"
+version = "0.2.0"
+description = "Clean, salvage, and reorganize personal Microsoft Edge bookmarks without touching the Favorites bar."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { file = "LICENSE" }
+dependencies = [
+    "aiohttp>=3.10.0",
+    "beautifulsoup4>=4.12.0",
+    "trafilatura>=1.12.0",
+    "PyYAML>=6.0",
+    "python-slugify>=8.0",
+]
+
+[project.scripts]
+bookmark-cleanup = "bookmark_cleanup.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

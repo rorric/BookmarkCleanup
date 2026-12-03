@@ -1,0 +1,248 @@
+"""Unit + end-to-end tests for BookmarkCleanup. No real network (aiohttp mocked)."""
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+import pytest
+
+from bookmark_cleanup import (
+    bookmarks_export,
+    classify,
+    config,
+    liveness,
+    normalize,
+    obsidian,
+    profile_detect,
+    report,
+    taxonomy,
+    triage,
+)
+
+FIX = Path(__file__).resolve().parent / "fixtures"
+
+
+@pytest.fixture(autouse=True)
+def _dirs():
+    config.ensure_dirs()
+    yield
+
+
+# --------------------------------------------------------------------------- normalize
+def test_normalize_excludes_bar_and_dedups():
+    items, bar_excluded = normalize.load_and_normalize(str(FIX / "Bookmarks.json"))
+    urls = [i.url for i in items]
+    assert bar_excluded >= 1
+    assert any("utm_medium" not in u and "fbclid" not in u for u in urls)
+    assert sum(1 for u in urls if "blog.example.com/post/hello" in u) == 1
+    assert not any("pinned" in u for u in urls)
+
+
+def test_strip_tracking_keeps_functional():
+    out = normalize._strip_tracking("https://x.com/p?id=5&utm_source=y&page=2")
+    assert "id=5" in out and "page=2" in out
+    assert "utm_source" not in out
+
+
+# --------------------------------------------------------------------------- classify
+def _live(status=200, final="", chain=None, content_type="text/html"):
+    return liveness.LivenessResult(
+        url="u", status=status, final_url=final, redirect_chain=chain or [], content_type=content_type
+    )
+
+
+def test_parked_detection():
+    it = normalize.BookmarkItem(url="https://parked.example.net/", original_url="", title="t", date_added="0", original_folder="")
+    html = "<html><body>This domain is for sale. Inquire about this domain.</body></html>"
+    classify.classify_one(it, _live(200), html=html)
+    assert "Parked" in it.flags and "Dead" in it.flags
+
+
+def test_blocked_manual():
+    it = normalize.BookmarkItem(url="u", original_url="", title="t", date_added="0", original_folder="")
+    classify.classify_one(it, _live(403))
+    assert "Blocked" in it.flags
+
+
+def test_redirect_to_root_is_dead():
+    it = normalize.BookmarkItem(url="https://site.com/deep/page", original_url="https://site.com/deep/page", title="t", date_added="0", original_folder="")
+    classify.classify_one(it, _live(200, final="https://site.com/", chain=["/"]))
+    assert "Dead" in it.flags and "Redirected" in it.flags
+
+
+def test_announcement():
+    it = normalize.BookmarkItem(url="u", original_url="", title="t", date_added="0", original_folder="")
+    html = "<html><body><p>We have moved. Click here to continue.</p><a href='https://new.example.com/'>go</a></body></html>"
+    classify.classify_one(it, _live(200), html=html)
+    assert "Manual Jump" in it.flags
+
+
+# --------------------------------------------------------------------------- triage
+def test_book_detection_kept_as_bookmark():
+    it = normalize.BookmarkItem(url="https://book.example.org/intro", original_url="", title="Book", date_added="0", original_folder="Dev")
+    html = "<html><body><div class='book-summary'>chapters</div><div class='book-body'>text here</div></body></html>"
+    triage.triage_one(it, html)
+    assert it.bucket == "BOOKMARK"
+    assert any("book" in f.lower() for f in it.flags)
+
+
+def test_article_pagination():
+    it = normalize.BookmarkItem(url="https://blog.example.com/post/1", original_url="", title="A guide", date_added="0", original_folder="")
+    html = "<html><head><link rel='next' href='/post/2'></head><body><article>" + ("word " * 200) + "</article></body></html>"
+    triage.triage_one(it, html)
+    assert it.bucket == "ARTICLE"
+    assert len(it.pages) == 2
+
+
+def test_empty_and_js_shell_manual():
+    it = normalize.BookmarkItem(url="u", original_url="", title="t", date_added="0", original_folder="")
+    triage.triage_one(it, "")
+    assert it.bucket == "MANUAL_REVIEW"
+
+    spa = normalize.BookmarkItem(url="https://app.example.com/", original_url="", title="SPA", date_added="0", original_folder="")
+    triage.triage_one(spa, "<html><body><div id='root'></div><script src='a.js'></script></body></html>")
+    assert spa.bucket == "MANUAL_REVIEW"
+    assert "JS Shell" in spa.flags
+
+
+def test_pdf_routed_to_bookmark():
+    it = normalize.BookmarkItem(
+        url="https://arxiv.org/pdf/2401.00001.pdf",
+        original_url="",
+        title="Paper PDF",
+        date_added="0",
+        original_folder="Research",
+        content_type="application/pdf",
+    )
+    triage.triage_one(it, "%PDF-1.4 binary")
+    assert it.bucket == "BOOKMARK"
+    assert "Document (PDF)" in it.flags
+
+
+# --------------------------------------------------------------------------- taxonomy (<= 3 levels)
+def test_category_and_3_level_tree_merging():
+    # 5 items in Python/Async -> kept as 3-level (Dev, AI & Data Tools -> Python -> Async)
+    items = [
+        normalize.BookmarkItem(
+            url=f"https://github.com/u/async-{i}",
+            original_url="",
+            title=f"Async {i}",
+            date_added="0",
+            original_folder="Python/Async",
+            bucket="BOOKMARK",
+        )
+        for i in range(5)
+    ]
+    # 2 items in Python/Small -> merged up into Python (level 2)
+    items += [
+        normalize.BookmarkItem(
+            url=f"https://github.com/u/small-{i}",
+            original_url="",
+            title=f"Small {i}",
+            date_added="0",
+            original_folder="Python/Small",
+            bucket="BOOKMARK",
+        )
+        for i in range(2)
+    ]
+    # 1 item in Anime/Tiny -> merged up into Anime, Manga & Novels root ()
+    items.append(
+        normalize.BookmarkItem(
+            url="https://mangadex.org/title/1",
+            original_url="",
+            title="Manga",
+            date_added="0",
+            original_folder="Anime/Tiny",
+            bucket="BOOKMARK",
+        )
+    )
+
+    taxonomy.assign_categories(items)
+    tree = taxonomy.build_tree(items)
+
+    dev_tree = tree["Dev, AI & Data Tools"]
+    assert ("Python", "Async") in dev_tree and len(dev_tree[("Python", "Async")]) == 5
+    assert ("Python",) in dev_tree and len(dev_tree[("Python",)]) == 2
+    assert ("Python", "Small") not in dev_tree
+
+    anime_tree = tree["Anime, Manga & Novels"]
+    assert () in anime_tree and len(anime_tree[()]) == 1
+    assert ("Anime", "Tiny") not in anime_tree
+
+
+def test_word_boundary_no_false_ai_match():
+    it = normalize.BookmarkItem(
+        url="https://example.com/email-tips",
+        original_url="",
+        title="Email maintenance guide",
+        date_added="0",
+        original_folder="Life",
+        bucket="BOOKMARK",
+    )
+    taxonomy.assign_categories([it])
+    assert it.category == "Lifestyle & Reference"
+
+
+# --------------------------------------------------------------------------- export & obsidian
+def test_export_uses_wayback_and_3_levels():
+    it = normalize.BookmarkItem(
+        url="https://dead.example.com/doc",
+        original_url="https://dead.example.com/doc",
+        title="Doc",
+        title_final="[Archived] Doc",
+        wayback_url="https://web.archive.org/web/20230101000000/https://dead.example.com/doc",
+        date_added="13300000000000000",
+        original_folder="Dev/Python/Async",
+        bucket="BOOKMARK",
+        category="Dev, AI & Data Tools",
+    )
+    tree = {"Dev, AI & Data Tools": {("Python", "Async"): [it]}}
+    html = bookmarks_export.render(tree, {"MANUAL_REVIEW": [], "Dead_Unarchived": []})
+    assert "PERSONAL_TOOLBAR_FOLDER" not in html
+    assert "https://web.archive.org/web/20230101000000/https://dead.example.com/doc" in html
+    assert "<H3>Python</H3>" in html and "<H3>Async</H3>" in html
+
+
+def test_wayback_image_url_no_double_wrap():
+    wb = "https://web.archive.org/web/20230501120000/https://blog.example.com/p"
+    already = "https://web.archive.org/web/20230501120000im_/https://blog.example.com/a.png"
+    assert obsidian._wayback_image_url(wb, already) == already
+
+
+def test_unique_slug_disambiguation():
+    used: set[str] = set()
+    assert obsidian._unique_slug("Same Title", used) == "same-title"
+    assert obsidian._unique_slug("Same Title", used) == "same-title-2"
+    assert obsidian._unique_slug("Same Title", used) == "same-title-3"
+
+
+# --------------------------------------------------------------------------- profile & report
+def test_profile_detect_and_select():
+    profiles = profile_detect.detect_profiles(FIX / "user_data")
+    assert len(profiles) == 1
+    chosen = profile_detect.select_profile(profiles)
+    assert chosen.folder == "Default"
+
+
+def test_report_columns_and_overrides():
+    it = normalize.BookmarkItem(
+        url="https://u.example.com",
+        original_url="https://u.example.com",
+        title="T",
+        date_added="0",
+        original_folder="F",
+        bucket="MANUAL_REVIEW",
+        category="Lifestyle & Reference",
+        tags=["t"],
+    )
+    report.write_report([it])
+    text = config.CLASSIFICATION_REPORT.read_text(encoding="utf-8")
+    assert "original_folder" in text and "bucket" in text
+
+    # Simulate user editing bucket & category in CSV (properly quoted for comma).
+    edited = text.replace("MANUAL_REVIEW", "BOOKMARK").replace("Lifestyle & Reference", '"Dev, AI & Data Tools"')
+    config.CLASSIFICATION_REPORT.write_text(edited, encoding="utf-8")
+    count = report.apply_report_overrides([it])
+    assert count == 1
+    assert it.bucket == "BOOKMARK"
+    assert it.category == "Dev, AI & Data Tools"
