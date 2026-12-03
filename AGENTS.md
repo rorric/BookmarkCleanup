@@ -1,6 +1,6 @@
 # Agent Workflow & Reporting Standards
 
-BrowserBookmarkCleaner audits personal Microsoft Edge bookmarks and prepares an Edge HTML import and Obsidian Markdown notes. These rules apply to every contributor across the repository. The human project manager assigns task scope and reviews handoffs. See [MASTER_PROMPT.md](MASTER_PROMPT.md) for the project specification and [README.md](README.md) for usage.
+BrowserBookmarkCleaner audits personal Microsoft Edge bookmarks and prepares an Edge HTML import and Obsidian Markdown notes. These rules apply to every contributor across the repository. The human project manager assigns task scope and reviews handoffs. See the root `MASTER_PROMPT.md` for the project specification and `README.md` for usage.
 
 ## 0. Agent declaration
 
@@ -28,22 +28,8 @@ BrowserBookmarkCleaner audits personal Microsoft Edge bookmarks and prepares an 
 
 ## 4. Mandatory handoff and PR summary
 
-Use the following Markdown block for every completed task. Replace placeholders, retain the headings and field order, and mark successful checks with `[x]`. Use `Needs Follow-up` when a blocker or outstanding change requires another contributor's attention.
+Use the repository's `.github/pull_request_template.md` for both the final task handoff and the PR description, including PRs opened by CLI or API. Fill in the agent and task chunk, list changed paths with their purpose, and retain the four headings and checklist items in order. Record commands, results, and reasons for skipped checks. In the handoff notes, identify the task branch, base revision, and any follow-up the reviewer or next agent needs.
 
-```markdown
-### Agent Handoff Summary
-- **Agent:** <exact tool or model name>
-- **Task:** <one-sentence goal>
-- **Status:** <Ready for Review | Needs Follow-up>
+The branch prefix determines the PR label. For example, `github-copilot/fix-review-save` receives `agent:github-copilot`. Use the same prefix for each contribution by that agent.
 
-#### What Changed
-- `<path/to/file>`: <brief explanation of the change>
-
-#### Verification
-- [ ] Unit/Integration tests passed (`<command run>`)
-- [ ] Linter/Typecheck passed (`<command run>`)
-- **Manual check needed:** <specific reviewer action, or None>
-
-#### Handoff Notes for Next Agent
-- <Task branch and base revision, assumptions, environment changes, or remaining work as applicable>
-```
+When changing these instructions, update `.github/copilot-instructions.md` in the same commit and verify that it is byte-for-byte identical to the root `AGENTS.md`.
