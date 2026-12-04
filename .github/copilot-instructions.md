@@ -28,7 +28,7 @@ BrowserBookmarkCleaner audits personal Microsoft Edge bookmarks and prepares an 
 
 ## 4. Mandatory handoff and PR summary
 
-Use the repository's `.github/pull_request_template.md` for both the final task handoff and the PR description, including PRs opened by CLI or API. Fill in the agent and task chunk, list changed paths with their purpose, and retain the four headings and checklist items in order. Record commands, results, and reasons for skipped checks. In the handoff notes, identify the task branch, base revision, and any follow-up the reviewer or next agent needs.
+Use the repository's `.github/pull_request_template.md` for both the final task handoff and the PR description, including PRs opened by CLI or API. Fill in the agent and task chunk, list changed paths with their purpose, and retain the four headings and checklist items in order. Record commands, results, and reasons for skipped checks. In the handoff notes, identify the task branch, base revision, timestamp of job handoff, and any follow-up the reviewer or next agent needs.
 
 The branch prefix determines the PR label. For example, `github-copilot/fix-review-save` receives `agent:github-copilot`. Use the same prefix for each contribution by that agent.
 
