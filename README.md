@@ -32,6 +32,16 @@ items were safely excluded) and the proposed ≤3-level folder tree, then exits.
 You can edit `bucket`, `category`, `tags`, or `title` directly in
 `output/classification_report.csv` before running Pass 2.
 
+For guided review, launch the loopback-only browser interface:
+
+```bash
+python scripts/main.py --review --profile "Default"
+```
+
+Manual-review items appear first. Use the bucket and category menus, search/filter, check
+rows for bulk classification, and save edits to the CSV. Only `bucket`, `category`, `tags`,
+and `title` are editable; source URL, status, flags, and folder metadata are preserved.
+
 **Pass 2 — generate final outputs after you approve:**
 
 ```bash
@@ -54,6 +64,7 @@ Produces:
 | `--edge-data-dir PATH` | Override the Edge `User Data` directory (also `EDGE_DATA_DIR` env var) |
 | `--force` | Re-copy the backup even if `input/Bookmarks_backup.json` exists |
 | `-y`, `--yes` | Skip interactive profile confirmation prompt |
+| `--review` | Open the local classification review interface |
 
 ## Guarantees
 
@@ -78,7 +89,8 @@ pyproject.toml        Package metadata, console script, and pytest configuration
 input/                Bookmarks_backup.json (untouched), Bookmarks_work.json (gitignored)
 scripts/main.py       CLI entrypoint
 src/bookmark_cleanup/ Core package (config, profile_detect, normalize, liveness,
-                      classify, triage, taxonomy, report, obsidian, bookmarks_export, cli)
+                      classify, triage, taxonomy, report, review, obsidian,
+                      bookmarks_export, cli)
 output/               classification_report.csv, bookmarks_clean.html, obsidian_import/,
                       cache/, state/ (gitignored)
 tests/                fixtures/ + test_pipeline.py + e2e_fixture.py

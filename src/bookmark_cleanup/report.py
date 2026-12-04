@@ -10,7 +10,7 @@ import csv
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from .config import CLASSIFICATION_REPORT, path_guard
+from .config import CATEGORIES, CLASSIFICATION_REPORT, path_guard
 
 VALID_BUCKETS = {"BOOKMARK", "ARTICLE", "MANUAL_REVIEW", "Dead_Unarchived"}
 
@@ -70,11 +70,17 @@ def apply_report_overrides(items, report_path: Path = CLASSIFICATION_REPORT) -> 
                 continue
             changed = False
             new_bucket = (row.get("bucket") or "").strip()
-            if new_bucket in VALID_BUCKETS and new_bucket != it.bucket:
+            if new_bucket not in VALID_BUCKETS:
+                raise ValueError(f"invalid bucket for {it.original_url}: {new_bucket!r}")
+            if new_bucket in ("BOOKMARK", "ARTICLE") and not (row.get("category") or "").strip():
+                raise ValueError(f"category is required for {new_bucket} item {it.original_url}")
+            if new_bucket != it.bucket:
                 it.bucket = new_bucket
                 changed = True
             new_cat = (row.get("category") or "").strip()
-            if new_cat != it.category:
+            if new_cat and new_cat not in CATEGORIES:
+                raise ValueError(f"invalid category for {it.original_url}: {new_cat!r}")
+            if new_cat and new_cat != it.category:
                 it.category = new_cat
                 changed = True
             raw_tags = (row.get("tags") or "").strip()

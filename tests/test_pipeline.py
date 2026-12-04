@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,7 @@ from bookmark_cleanup import (
     normalize,
     obsidian,
     profile_detect,
+    review,
     report,
     taxonomy,
     triage,
@@ -77,6 +79,23 @@ def test_announcement():
     assert "Manual Jump" in it.flags
 
 
+def test_meta_jump_requires_manual_review():
+    it = normalize.BookmarkItem(
+        url="https://site.example.com/old",
+        original_url="https://site.example.com/old",
+        title="Old page",
+        date_added="0",
+        original_folder="",
+    )
+    classify.classify_one(
+        it,
+        _live(200),
+        html='<html><head><meta http-equiv="refresh" content="0;url=https://new.example.com/"></head></html>',
+    )
+    assert it.bucket == "MANUAL_REVIEW"
+    assert "Manual Jump" in it.flags
+
+
 # --------------------------------------------------------------------------- triage
 def test_book_detection_kept_as_bookmark():
     it = normalize.BookmarkItem(url="https://book.example.org/intro", original_url="", title="Book", date_added="0", original_folder="Dev")
@@ -103,6 +122,24 @@ def test_empty_and_js_shell_manual():
     triage.triage_one(spa, "<html><body><div id='root'></div><script src='a.js'></script></body></html>")
     assert spa.bucket == "MANUAL_REVIEW"
     assert "JS Shell" in spa.flags
+
+
+def test_login_form_is_manual_review_even_with_substantial_text():
+    it = normalize.BookmarkItem(
+        url="https://accounts.example.com/signin",
+        original_url="https://accounts.example.com/signin",
+        title="Account",
+        date_added="0",
+        original_folder="Accounts",
+    )
+    html = (
+        "<html><body><form><input type='password'></form>"
+        "<p>" + ("This page describes account services and support options. " * 12) + "</p>"
+        "</body></html>"
+    )
+    triage.triage_one(it, html)
+    assert it.bucket == "MANUAL_REVIEW"
+    assert "Login Wall" in it.flags
 
 
 def test_pdf_routed_to_bookmark():
@@ -246,3 +283,279 @@ def test_report_columns_and_overrides():
     assert count == 1
     assert it.bucket == "BOOKMARK"
     assert it.category == "Dev, AI & Data Tools"
+
+
+def test_report_rejects_invalid_review_values():
+    it = normalize.BookmarkItem(
+        url="https://review.example.com",
+        original_url="https://review.example.com",
+        title="Review",
+        date_added="0",
+        original_folder="Review",
+        bucket="MANUAL_REVIEW",
+    )
+    report_path = config.path_guard(config.OUTPUT_DIR / "invalid-review-test.csv")
+    report.write_report([it])
+    report_path.write_text(config.CLASSIFICATION_REPORT.read_text(encoding="utf-8"), encoding="utf-8")
+    invalid = report_path.read_text(encoding="utf-8").replace("MANUAL_REVIEW", "UNKNOWN")
+    report_path.write_text(invalid, encoding="utf-8")
+    with pytest.raises(ValueError, match="invalid bucket"):
+        report.apply_report_overrides([it], report_path=report_path)
+    report_path.unlink()
+
+
+def test_review_prioritizes_manual_review_stably():
+    rows = [
+        {"url": "bookmark", "bucket": "BOOKMARK"},
+        {"url": "manual-1", "bucket": "MANUAL_REVIEW"},
+        {"url": "article", "bucket": "ARTICLE"},
+        {"url": "manual-2", "bucket": "MANUAL_REVIEW"},
+    ]
+    assert [row["url"] for row in review.review_order(rows)] == [
+        "manual-1", "manual-2", "bookmark", "article"
+    ]
+
+
+def test_review_preserves_noneditable_csv_columns():
+    item = normalize.BookmarkItem(
+        url="https://review.example.com/item",
+        original_url="https://review.example.com/item",
+        title="Original title",
+        date_added="0",
+        original_folder="Original folder",
+        final_url="https://review.example.com/final",
+        http_status=403,
+        flags=["Blocked"],
+        bucket="MANUAL_REVIEW",
+        tags=["original-tag"],
+    )
+    report.write_report([item])
+    submitted = {
+        "original_folder": "Tampered folder",
+        "url": item.original_url,
+        "final_or_wayback_url": "https://attacker.example/",
+        "http_status": "200",
+        "flags": "Tampered",
+        "bucket": "BOOKMARK",
+        "category": "Web Utilities & Services",
+        "tags": "new-tag",
+        "title": "New title",
+    }
+
+    saved, errors = review.save_report([submitted])
+    assert saved == 1
+    assert not errors
+    result = review.read_report()[0]
+    assert result["original_folder"] == "Original folder"
+    assert result["final_or_wayback_url"] == "https://review.example.com/final"
+    assert result["http_status"] == "403"
+    assert result["flags"] == "Blocked"
+    assert result["bucket"] == "BOOKMARK"
+    assert result["category"] == "Web Utilities & Services"
+    assert result["tags"] == "new-tag"
+    assert result["title"] == "New title"
+
+
+def test_review_rejects_missing_rows_and_missing_category():
+    items = [
+        normalize.BookmarkItem(
+            url=f"https://review.example.com/{name}",
+            original_url=f"https://review.example.com/{name}",
+            title=name,
+            date_added="0",
+            original_folder="Review",
+            bucket="MANUAL_REVIEW",
+        )
+        for name in ("one", "two")
+    ]
+    report.write_report(items)
+    saved, errors = review.save_report([
+        {
+            "url": items[0].original_url,
+            "bucket": "BOOKMARK",
+            "category": "",
+            "title": "one",
+        }
+    ])
+    assert saved == 0
+    assert errors == ["Review submission must contain every report row exactly once."]
+
+    rows = review.read_report()
+    rows[0]["bucket"] = "BOOKMARK"
+    rows[0]["category"] = ""
+    saved, errors = review.save_report(rows)
+    assert saved == 0
+    assert any("choose a category" in error for error in errors)
+
+
+def test_review_rejects_non_string_url():
+    item = normalize.BookmarkItem(
+        url="https://review.example.com/item",
+        original_url="https://review.example.com/item",
+        title="Review",
+        date_added="0",
+        original_folder="Review",
+        bucket="MANUAL_REVIEW",
+    )
+    report.write_report([item])
+    saved, errors = review.save_report([{"url": 1}])
+    assert saved == 0
+    assert errors == ["Every review row must contain a string URL."]
+
+
+def test_relative_wayback_image_resolution():
+    snapshot = "https://web.archive.org/web/20230501120000/https://blog.example.com/post/page"
+    assert obsidian._resolve_article_image_url(snapshot, "../images/a.png") == (
+        "https://blog.example.com/images/a.png"
+    )
+
+
+def test_review_revision_conflict_preserves_current_save():
+    item = normalize.BookmarkItem(
+        url="https://review.example.com/revision",
+        original_url="https://review.example.com/revision",
+        title="Original",
+        date_added="0",
+        original_folder="Review",
+        bucket="MANUAL_REVIEW",
+        category="",
+    )
+    report.write_report([item])
+    revision = review.report_revision()
+    submitted = {
+        "url": item.original_url,
+        "bucket": "BOOKMARK",
+        "category": "Web Utilities & Services",
+        "tags": "",
+        "title": "Saved title",
+    }
+    saved, errors = review.save_report([submitted], revision=revision)
+    assert saved == 1
+    assert not errors
+
+    stale_title = dict(submitted, title="Stale tab title")
+    saved, errors = review.save_report([stale_title], revision=revision)
+    assert saved == 0
+    assert "changed since this tab loaded" in errors[0]
+    assert review.read_report()[0]["title"] == "Saved title"
+
+
+def test_review_consecutive_saves_require_new_revision():
+    item = normalize.BookmarkItem(
+        url="https://review.example.com/successive",
+        original_url="https://review.example.com/successive",
+        title="Original",
+        date_added="0",
+        original_folder="Review",
+        bucket="MANUAL_REVIEW",
+    )
+    report.write_report([item])
+    revision = review.report_revision()
+    first = {
+        "url": item.original_url,
+        "bucket": "BOOKMARK",
+        "category": "Web Utilities & Services",
+        "tags": "",
+        "title": "First title",
+    }
+    assert review.save_report([first], revision=revision) == (1, [])
+
+    new_revision = review.report_revision()
+    second = dict(first, title="Second title")
+    assert review.save_report([second], revision=new_revision) == (1, [])
+    assert review.read_report()[0]["title"] == "Second title"
+
+
+def test_review_concurrent_saves_allow_only_one():
+    item = normalize.BookmarkItem(
+        url="https://review.example.com/concurrent",
+        original_url="https://review.example.com/concurrent",
+        title="Original",
+        date_added="0",
+        original_folder="Review",
+        bucket="MANUAL_REVIEW",
+    )
+    report.write_report([item])
+    revision = review.report_revision()
+    results = []
+
+    def save(title):
+        row = {
+            "url": item.original_url,
+            "bucket": "BOOKMARK",
+            "category": "Web Utilities & Services",
+            "tags": "",
+            "title": title,
+        }
+        results.append(review.save_report([row], revision=revision))
+
+    threads = [threading.Thread(target=save, args=(title,)) for title in ("A", "B")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert sum(saved == 1 for saved, _ in results) == 1
+    assert sum(bool(errors) for _, errors in results) == 1
+
+
+def test_review_direct_csv_edit_detected():
+    item = normalize.BookmarkItem(
+        url="https://review.example.com/direct",
+        original_url="https://review.example.com/direct",
+        title="Original",
+        date_added="0",
+        original_folder="Review",
+        bucket="MANUAL_REVIEW",
+    )
+    report.write_report([item])
+    revision = review.report_revision()
+    path = config.CLASSIFICATION_REPORT
+    path.write_text(path.read_text(encoding="utf-8").replace("MANUAL_REVIEW", "ARTICLE"), encoding="utf-8")
+    row = {
+        "url": item.original_url,
+        "bucket": "BOOKMARK",
+        "category": "Web Utilities & Services",
+        "tags": "",
+        "title": "Browser edit",
+    }
+    saved, errors = review.save_report([row], revision=revision)
+    assert saved == 0
+    assert "changed since this tab loaded" in errors[0]
+
+
+@pytest.mark.parametrize(
+    ("source_url", "src", "expected"),
+    [
+        (
+            "https://web.archive.org/web/20200101000000/https://example.org/article",
+            "/web/20200101000000im_/https://example.org/img/pic.jpg",
+            "https://web.archive.org/web/20200101000000im_/https://example.org/img/pic.jpg",
+        ),
+        (
+            "https://web.archive.org/web/20200101000000/https://example.org/article",
+            "https://web.archive.org/web/20200101000000im_/https://example.org/img/pic.jpg",
+            "https://web.archive.org/web/20200101000000im_/https://example.org/img/pic.jpg",
+        ),
+        (
+            "https://web.archive.org/web/20200101000000/https://example.org/post/page",
+            "../images/pic.jpg",
+            "https://web.archive.org/web/20200101000000im_/https://example.org/images/pic.jpg",
+        ),
+        (
+            "https://example.org/article",
+            "../images/pic.jpg",
+            "https://example.org/images/pic.jpg",
+        ),
+    ],
+)
+def test_archived_and_live_image_downloader_urls(monkeypatch, source_url, src, expected):
+    captured = []
+
+    async def fake_download(_session, url, _dest):
+        captured.append(url)
+        return None
+
+    monkeypatch.setattr(obsidian, "_download_image", fake_download)
+    asyncio.run(obsidian._rewrite_images(object(), f"![Picture]({src})", source_url, "note"))
+    assert captured == [expected]

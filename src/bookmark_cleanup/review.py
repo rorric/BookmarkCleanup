@@ -1,0 +1,354 @@
+"""Loopback-only browser review for the classification CSV."""
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+import json
+import os
+import threading
+import webbrowser
+from collections import Counter
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlparse
+
+from .config import CATEGORIES, CLASSIFICATION_REPORT, path_guard
+from .report import COLUMNS, VALID_BUCKETS
+
+MAX_REQUEST_BYTES = 10 * 1024 * 1024
+_SAVE_LOCK = threading.Lock()
+
+
+def read_report(report_path: Path = CLASSIFICATION_REPORT) -> list[dict[str, str]]:
+    path = path_guard(report_path)
+    if not path.exists():
+        return []
+    with path.open("r", encoding="utf-8", newline="") as fh:
+        reader = csv.DictReader(fh)
+        if reader.fieldnames != COLUMNS:
+            raise ValueError("classification report has an unexpected column layout")
+        return list(reader)
+
+
+def review_order(rows: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Keep row order stable while bringing manual-review items to the top."""
+    return sorted(rows, key=lambda row: row.get("bucket") != "MANUAL_REVIEW")
+
+
+def report_revision(report_path: Path = CLASSIFICATION_REPORT) -> str:
+    """Hash the exact CSV bytes that define the current review snapshot."""
+    path = path_guard(report_path)
+    if not path.exists():
+        return hashlib.sha256(b"").hexdigest()
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def read_report_snapshot(
+    report_path: Path = CLASSIFICATION_REPORT,
+) -> tuple[list[dict[str, str]], str]:
+    """Read rows and the revision hash from one serialized file snapshot."""
+    path = path_guard(report_path)
+    with _SAVE_LOCK:
+        if not path.exists():
+            return [], hashlib.sha256(b"").hexdigest()
+        content = path.read_bytes()
+        revision = hashlib.sha256(content).hexdigest()
+        reader = csv.DictReader(io.StringIO(content.decode("utf-8"), newline=""))
+        if reader.fieldnames != COLUMNS:
+            raise ValueError("classification report has an unexpected column layout")
+        return list(reader), revision
+
+
+def save_report(
+    submitted_rows: list[dict],
+    revision: str | None = None,
+    report_path: Path = CLASSIFICATION_REPORT,
+) -> tuple[int, list[str]]:
+    """Persist only reviewer-editable fields, preserving every other CSV value."""
+    path = path_guard(report_path)
+    with _SAVE_LOCK:
+        errors: list[str] = []
+        current_rows = read_report(path)
+        current_revision = report_revision(path)
+        if revision is not None and revision != current_revision:
+            return 0, [
+                "The report changed since this tab loaded. Your unsaved edits are still visible; "
+                "copy them, reload the report, and reapply them."
+            ]
+
+        current_urls = [row.get("url", "") for row in current_rows]
+        if not all(
+            isinstance(row, dict) and isinstance(row.get("url"), str)
+            for row in submitted_rows
+        ):
+            return 0, ["Every review row must contain a string URL."]
+        submitted_urls = [row["url"] for row in submitted_rows]
+
+        if len(set(current_urls)) != len(current_urls):
+            return 0, ["The report contains duplicate URLs; refusing an ambiguous save."]
+        if Counter(submitted_urls) != Counter(current_urls):
+            return 0, ["Review submission must contain every report row exactly once."]
+
+        edits_by_url = {row["url"]: row for row in submitted_rows}
+        updated_rows: list[dict[str, str]] = []
+        for original in current_rows:
+            url = original["url"]
+            edit = edits_by_url[url]
+            bucket = str(edit.get("bucket") or "").strip()
+            category = str(edit.get("category") or "").strip()
+            title = str(edit.get("title") or "").strip()
+            row_errors: list[str] = []
+            if bucket not in VALID_BUCKETS:
+                row_errors.append(f"{url}: invalid bucket {bucket!r}")
+            if category and category not in CATEGORIES:
+                row_errors.append(f"{url}: invalid category {category!r}")
+            if bucket in {"BOOKMARK", "ARTICLE"} and category not in CATEGORIES:
+                row_errors.append(f"{url}: choose a category for {bucket}")
+            if not title:
+                row_errors.append(f"{url}: title cannot be empty")
+            if row_errors:
+                errors.extend(row_errors)
+                continue
+
+            updated = dict(original)
+            updated["bucket"] = bucket
+            updated["category"] = category
+            updated["tags"] = "; ".join(
+                tag.strip()
+                for tag in str(edit.get("tags") or "").split(";")
+                if tag.strip()
+            )
+            updated["title"] = title
+            updated_rows.append(updated)
+
+        if errors:
+            return 0, errors
+
+        temp = path_guard(path.with_name(path.name + ".tmp"))
+        with temp.open("w", encoding="utf-8", newline="") as fh:
+            writer = csv.DictWriter(fh, fieldnames=COLUMNS)
+            writer.writeheader()
+            writer.writerows(updated_rows)
+        os.replace(temp, path)
+        return len(updated_rows), []
+
+
+_PAGE = r"""<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BookmarkCleanup Review</title>
+<style>
+body{margin:0;background:#111827;color:#e5e7eb;font:15px system-ui,sans-serif}
+header{position:sticky;top:0;background:#1f2937;padding:12px;border-bottom:1px solid #4b5563;z-index:2}
+h1{font-size:20px;margin:0 0 8px}.controls{display:flex;flex-wrap:wrap;gap:8px}
+input,select,button{padding:7px;border:1px solid #6b7280;border-radius:5px;background:#111827;color:inherit}
+button{cursor:pointer}button.primary{background:#2563eb}#status{min-height:1.5em;color:#93c5fd}
+table{width:100%;border-collapse:collapse}th{position:sticky;top:100px;background:#374151}
+th,td{padding:8px;border-bottom:1px solid #374151;text-align:left;vertical-align:top}
+td.title input{width:190px}td.tags input{width:150px}td.url{max-width:320px;overflow-wrap:anywhere}
+tr.manual{background:#713f121c}
+tr[tabindex]{outline:none}tr[tabindex]:focus{outline:3px solid #60a5fa;outline-offset:-3px}
+</style></head>
+<body><header>
+<h1>BookmarkCleanup Review</h1>
+<div class="controls">
+<input id="search" type="search" placeholder="Search title, URL, folder, category">
+<select id="filter"><option value="">All buckets</option></select>
+<select id="bulk"><option value="">Bulk classify as…</option></select>
+<button id="apply">Apply to checked</button><button id="save" class="primary">Save all changes</button>
+</div><div id="status"></div></header>
+<table><thead><tr><th><input id="all" type="checkbox" title="Select visible rows"></th>
+<th>Title</th><th>Bucket</th><th>Category</th><th>Tags</th><th>URL</th>
+<th>Flags / Status</th><th>Original folder</th></tr></thead><tbody id="rows"></tbody></table>
+<script>
+const BUCKETS=["BOOKMARK","ARTICLE","MANUAL_REVIEW","Dead_Unarchived"];
+const CATEGORIES=["Academic & Research","Anime, Manga & Novels","Dev, AI & Data Tools","Web Utilities & Services","Lifestyle & Reference"];
+let rows=[];let revision=null;let activeUrl=null;const selected=new Set();
+const esc=value=>String(value??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const opts=(values,current)=>values.map(v=>`<option value="${esc(v)}"${v===current?" selected":""}>${esc(v||"(choose category)")}</option>`).join("");
+function safeHref(value){try{const u=new URL(value);return ["http:","https:"].includes(u.protocol)?u.href:""}catch{return ""}}
+function visibleRows(){
+ const term=document.querySelector("#search").value.toLowerCase(),bucket=document.querySelector("#filter").value;
+ return [...rows].sort((a,b)=>Number(b.bucket==="MANUAL_REVIEW")-Number(a.bucket==="MANUAL_REVIEW")).filter(r=>{
+  const text=`${r.title} ${r.url} ${r.original_folder} ${r.category}`.toLowerCase();
+  return (!term||text.includes(term))&&(!bucket||r.bucket===bucket);
+ });
+}
+function focusActiveRow(preferredUrl){
+ requestAnimationFrame(()=>{
+  const target=[...document.querySelectorAll("#rows tr")].find(tr=>tr.dataset.url===preferredUrl)
+   ||document.querySelector("#rows tr");
+  if(target){activeUrl=target.dataset.url;target.focus();}
+ });
+}
+function render(focusUrl){
+ const term=document.querySelector("#search").value.toLowerCase(),bucket=document.querySelector("#filter").value;
+ const body=document.querySelector("#rows");
+ body.innerHTML=rows.map((r,i)=>({r,i})).sort((a,b)=>
+   Number(b.r.bucket==="MANUAL_REVIEW")-Number(a.r.bucket==="MANUAL_REVIEW")
+ ).map(({r,i})=>{
+   const text=`${r.title} ${r.url} ${r.original_folder} ${r.category}`.toLowerCase();
+   if((term&&!text.includes(term))||(bucket&&r.bucket!==bucket))return "";
+   const href=safeHref(r.final_or_wayback_url||r.url);
+   const url=href?`<a href="${esc(href)}" target="_blank" rel="noopener">${esc(r.url)}</a>`:esc(r.url);
+   return `<tr data-index="${i}" data-url="${esc(r.url)}" tabindex="0" aria-label="Review ${esc(r.title)}" class="${r.bucket==="MANUAL_REVIEW"?"manual":""}">
+   <td><input class="check" type="checkbox"${selected.has(r.url)?" checked":""}></td>
+   <td class="title"><input data-field="title" value="${esc(r.title)}"></td>
+   <td><select data-field="bucket">${opts(BUCKETS,r.bucket)}</select></td>
+   <td><select data-field="category"><option value="">(choose category)</option>${opts(CATEGORIES,r.category)}</select></td>
+   <td class="tags"><input data-field="tags" value="${esc(r.tags)}"></td>
+   <td class="url">${url}</td><td>${esc(r.flags)}<br>Status ${esc(r.http_status)}</td>
+   <td>${esc(r.original_folder)}</td></tr>`;
+ }).join("");
+ const visible=[...body.querySelectorAll("tr")];
+ document.querySelector("#all").checked=visible.length>0&&visible.every(tr=>tr.querySelector(".check").checked);
+ if(focusUrl!==undefined)focusActiveRow(focusUrl);
+}
+async function load(){
+ try{const response=await fetch("/api/report");if(!response.ok)throw Error(await response.text());
+  const payload=await response.json();rows=payload.rows;revision=payload.revision;render();document.querySelector("#status").textContent=`${rows.length} items loaded; manual review is shown first.`;
+ }catch(error){document.querySelector("#status").textContent=`Unable to load report: ${error.message}`;}
+}
+document.querySelector("#filter").innerHTML+=[...BUCKETS].map(v=>`<option>${esc(v)}</option>`).join("");
+document.querySelector("#bulk").innerHTML+=[...BUCKETS].map(v=>`<option>${esc(v)}</option>`).join("");
+document.querySelector("#rows").addEventListener("input",event=>{
+ const tr=event.target.closest("tr"),field=event.target.dataset.field;if(tr&&field)rows[Number(tr.dataset.index)][field]=event.target.value;
+});
+document.querySelector("#rows").addEventListener("change",event=>{
+ const tr=event.target.closest("tr");if(!tr)return;
+ if(event.target.classList.contains("check")){const url=rows[Number(tr.dataset.index)].url;event.target.checked?selected.add(url):selected.delete(url);return}
+ const field=event.target.dataset.field;if(field)rows[Number(tr.dataset.index)][field]=event.target.value;
+});
+document.querySelector("#search").addEventListener("input",render);
+document.querySelector("#filter").addEventListener("change",render);
+document.querySelector("#all").addEventListener("change",event=>document.querySelectorAll("#rows tr").forEach(tr=>{
+ const check=tr.querySelector(".check"),url=rows[Number(tr.dataset.index)].url;check.checked=event.target.checked;
+ event.target.checked?selected.add(url):selected.delete(url);
+}));
+document.querySelector("#apply").addEventListener("click",()=>{const bucket=document.querySelector("#bulk").value;if(!bucket)return;
+ rows.forEach(r=>{if(selected.has(r.url))r.bucket=bucket});render();});
+document.querySelector("#save").addEventListener("click",async()=>{
+ const status=document.querySelector("#status");status.textContent="Saving…";
+ try{const response=await fetch("/api/report",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({revision,rows})});
+  const result=await response.json();
+  if(response.ok){revision=result.revision;status.textContent=`Saved ${result.saved} items. Run --approve when ready.`;}
+  else{status.textContent=`Save failed: ${result.errors.join("; ")}`;}
+ }catch(error){status.textContent=`Save failed: ${error.message}`;}
+});
+document.addEventListener("keydown",event=>{
+ if(!(event.target instanceof Element))return;
+ const tr=event.target.closest("tr");if(!tr||["INPUT","SELECT","TEXTAREA"].includes(event.target.tagName)||event.ctrlKey||event.metaKey||event.altKey)return;
+ const bucket={b:"BOOKMARK",a:"ARTICLE",m:"MANUAL_REVIEW",d:"Dead_Unarchived"}[event.key.toLowerCase()];
+ if(bucket){
+  const visible=visibleRows(),url=rows[Number(tr.dataset.index)].url;
+  const position=visible.findIndex(row=>row.url===url);
+  rows[Number(tr.dataset.index)].bucket=bucket;
+  const remaining=visibleRows();
+  const next=remaining[Math.min(Math.max(position,0),remaining.length-1)];
+  render(next?next.url:undefined);
+ }
+});
+load();
+</script></body></html>"""
+
+
+class _ReviewHandler(BaseHTTPRequestHandler):
+    def _local_request(self) -> bool:
+        host = f"127.0.0.1:{self.server.server_port}"
+        origin = self.headers.get("Origin")
+        return self.headers.get("Host", "").lower() == host and (
+            origin is None or origin == f"http://{host}"
+        )
+
+    def _json(self, status: int, data: object) -> None:
+        body = json.dumps(data).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:
+        if not self._local_request():
+            self.send_error(403)
+        elif urlparse(self.path).path == "/api/report":
+            try:
+                rows, revision = read_report_snapshot()
+                self._json(200, {"revision": revision, "rows": rows})
+            except (OSError, ValueError) as exc:
+                self._json(500, {"error": str(exc)})
+        elif urlparse(self.path).path == "/":
+            body = _PAGE.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            )
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            self.send_error(404)
+
+    def do_POST(self) -> None:
+        if not self._local_request():
+            self.send_error(403)
+            return
+        if urlparse(self.path).path != "/api/report":
+            self.send_error(404)
+            return
+        if self.headers.get_content_type() != "application/json":
+            self._json(415, {"errors": ["Content-Type must be application/json"]})
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if length <= 0 or length > MAX_REQUEST_BYTES:
+                raise ValueError("invalid review payload size")
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            if not isinstance(payload, dict):
+                raise ValueError("expected a review payload object")
+            revision = payload.get("revision")
+            rows = payload.get("rows")
+            if not isinstance(revision, str) or not revision:
+                raise ValueError("A report revision is required; reload the report.")
+            if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+                raise ValueError("expected a list of review rows")
+            saved, errors = save_report(rows, revision=revision)
+        except (json.JSONDecodeError, UnicodeDecodeError, ValueError, OSError) as exc:
+            self._json(400, {"saved": 0, "errors": [str(exc)]})
+            return
+        if errors:
+            conflict = "changed since this tab loaded" in errors[0]
+            self._json(409 if conflict else 400, {"saved": saved, "errors": errors})
+            return
+        _, new_revision = read_report_snapshot()
+        self._json(200, {
+            "saved": saved,
+            "errors": [],
+            "revision": new_revision,
+        })
+
+    def log_message(self, fmt: str, *args) -> None:
+        return
+
+
+def start_review_server(port: int = 8765) -> None:
+    """Open the review UI, listening exclusively on IPv4 loopback."""
+    server = ThreadingHTTPServer(("127.0.0.1", port), _ReviewHandler)
+    url = f"http://127.0.0.1:{server.server_port}/"
+    print(f"BookmarkCleanup review: {url}")
+    print("Press Ctrl+C to stop the local review server.")
+    webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()

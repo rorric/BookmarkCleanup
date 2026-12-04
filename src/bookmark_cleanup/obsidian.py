@@ -31,12 +31,30 @@ _EXT_BY_TYPE = {
 
 def _wayback_image_url(wayback_url: str, img: str) -> str:
     """Build an ``im_`` raw-image URL from a wayback snapshot URL without double-wrapping."""
+    if re.match(r"^https?://web\.archive\.org/web/\d+[a-z_]*/", img):
+        return img
+    if re.match(r"^/web/\d+[a-z_]*/", img):
+        return f"https://web.archive.org{img}"
     m = re.search(r"/web/(\d+)/", wayback_url)
     if not m:
         return img
     ts = m.group(1)
     clean_img = _WAYBACK_PREFIX_RE.sub("", img)
     return f"https://web.archive.org/web/{ts}im_/{clean_img}"
+
+
+def _resolve_article_image_url(source_url: str, src: str) -> str:
+    """Resolve relative images against the original URL embedded in a Wayback URL."""
+    if re.match(r"^https?://web\.archive\.org/web/\d+[a-z_]*/", src):
+        return src
+    if re.match(r"^/web/\d+[a-z_]*/", src):
+        return f"https://web.archive.org{src}"
+    if not src.startswith(("http://", "https://")):
+        match = re.search(r"/web/\d+[a-z_]*/(https?://.+)$", source_url)
+        if match:
+            return urljoin(match.group(1), src)
+        return urljoin(source_url, src)
+    return src
 
 
 def _unique_slug(title: str, used: set[str]) -> str:
@@ -131,7 +149,7 @@ async def _rewrite_images(session: aiohttp.ClientSession, md: str, source_url: s
         if src.startswith("data:"):
             parts.append(m.group(0))
         else:
-            absolute = urljoin(source_url, src)
+            absolute = _resolve_article_image_url(source_url, src)
             fetch_url = _wayback_image_url(source_url, absolute) if "web.archive.org" in source_url else absolute
             rel = await _download_image(session, fetch_url, ATTACHMENTS_DIR / f"{slug}-{idx}")
             idx += 1

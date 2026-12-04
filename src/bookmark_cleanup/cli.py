@@ -28,6 +28,7 @@ from . import (
     normalize,
     obsidian,
     profile_detect,
+    review,
     report,
     taxonomy,
     triage,
@@ -141,7 +142,11 @@ async def run(
 
     # In --approve mode, honor any manual edits made in classification_report.csv.
     if approve and config.CLASSIFICATION_REPORT.exists():
-        overridden = report.apply_report_overrides(items)
+        try:
+            overridden = report.apply_report_overrides(items)
+        except ValueError as exc:
+            _log(f"Invalid review report: {exc}")
+            return 2
         if overridden:
             _log(f"Applied {overridden} manual override(s) from {config.CLASSIFICATION_REPORT.name}")
 
@@ -190,7 +195,19 @@ def main(argv=None) -> int:
     ap.add_argument("--edge-data-dir", type=Path, help="override Edge User Data dir")
     ap.add_argument("--force", action="store_true", help="re-copy backup even if it exists")
     ap.add_argument("-y", "--yes", action="store_true", help="skip interactive profile confirmation")
+    ap.add_argument("--review", action="store_true", help="open the local classification review interface")
     args = ap.parse_args(argv)
 
+    if args.review and args.approve:
+        _log("Use --review or --approve, not both.")
+        return 2
+
     edge = args.edge_data_dir or default_edge_data_dir()
+    if args.review:
+        if not config.CLASSIFICATION_REPORT.exists():
+            rc = asyncio.run(run(False, args.profile, edge, args.force, auto_yes=args.yes))
+            if rc != 0:
+                return rc
+        review.start_review_server()
+        return 0
     return asyncio.run(run(args.approve, args.profile, edge, args.force, auto_yes=args.yes))
