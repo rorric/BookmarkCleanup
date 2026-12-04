@@ -31,6 +31,10 @@ _EXT_BY_TYPE = {
 
 def _wayback_image_url(wayback_url: str, img: str) -> str:
     """Build an ``im_`` raw-image URL from a wayback snapshot URL without double-wrapping."""
+    if re.match(r"^https?://web\.archive\.org/web/\d+[a-z_]*/", img):
+        return img
+    if re.match(r"^/web/\d+[a-z_]*/", img):
+        return f"https://web.archive.org{img}"
     m = re.search(r"/web/(\d+)/", wayback_url)
     if not m:
         return img
@@ -41,6 +45,10 @@ def _wayback_image_url(wayback_url: str, img: str) -> str:
 
 def _resolve_article_image_url(source_url: str, src: str) -> str:
     """Resolve relative images against the original URL embedded in a Wayback URL."""
+    if re.match(r"^https?://web\.archive\.org/web/\d+[a-z_]*/", src):
+        return src
+    if re.match(r"^/web/\d+[a-z_]*/", src):
+        return f"https://web.archive.org{src}"
     if not src.startswith(("http://", "https://")):
         match = re.search(r"/web/\d+[a-z_]*/(https?://.+)$", source_url)
         if match:

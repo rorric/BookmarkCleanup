@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from pathlib import Path
 
 import pytest
@@ -407,3 +408,154 @@ def test_relative_wayback_image_resolution():
     assert obsidian._resolve_article_image_url(snapshot, "../images/a.png") == (
         "https://blog.example.com/images/a.png"
     )
+
+
+def test_review_revision_conflict_preserves_current_save():
+    item = normalize.BookmarkItem(
+        url="https://review.example.com/revision",
+        original_url="https://review.example.com/revision",
+        title="Original",
+        date_added="0",
+        original_folder="Review",
+        bucket="MANUAL_REVIEW",
+        category="",
+    )
+    report.write_report([item])
+    revision = review.report_revision()
+    submitted = {
+        "url": item.original_url,
+        "bucket": "BOOKMARK",
+        "category": "Web Utilities & Services",
+        "tags": "",
+        "title": "Saved title",
+    }
+    saved, errors = review.save_report([submitted], revision=revision)
+    assert saved == 1
+    assert not errors
+
+    stale_title = dict(submitted, title="Stale tab title")
+    saved, errors = review.save_report([stale_title], revision=revision)
+    assert saved == 0
+    assert "changed since this tab loaded" in errors[0]
+    assert review.read_report()[0]["title"] == "Saved title"
+
+
+def test_review_consecutive_saves_require_new_revision():
+    item = normalize.BookmarkItem(
+        url="https://review.example.com/successive",
+        original_url="https://review.example.com/successive",
+        title="Original",
+        date_added="0",
+        original_folder="Review",
+        bucket="MANUAL_REVIEW",
+    )
+    report.write_report([item])
+    revision = review.report_revision()
+    first = {
+        "url": item.original_url,
+        "bucket": "BOOKMARK",
+        "category": "Web Utilities & Services",
+        "tags": "",
+        "title": "First title",
+    }
+    assert review.save_report([first], revision=revision) == (1, [])
+
+    new_revision = review.report_revision()
+    second = dict(first, title="Second title")
+    assert review.save_report([second], revision=new_revision) == (1, [])
+    assert review.read_report()[0]["title"] == "Second title"
+
+
+def test_review_concurrent_saves_allow_only_one():
+    item = normalize.BookmarkItem(
+        url="https://review.example.com/concurrent",
+        original_url="https://review.example.com/concurrent",
+        title="Original",
+        date_added="0",
+        original_folder="Review",
+        bucket="MANUAL_REVIEW",
+    )
+    report.write_report([item])
+    revision = review.report_revision()
+    results = []
+
+    def save(title):
+        row = {
+            "url": item.original_url,
+            "bucket": "BOOKMARK",
+            "category": "Web Utilities & Services",
+            "tags": "",
+            "title": title,
+        }
+        results.append(review.save_report([row], revision=revision))
+
+    threads = [threading.Thread(target=save, args=(title,)) for title in ("A", "B")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert sum(saved == 1 for saved, _ in results) == 1
+    assert sum(bool(errors) for _, errors in results) == 1
+
+
+def test_review_direct_csv_edit_detected():
+    item = normalize.BookmarkItem(
+        url="https://review.example.com/direct",
+        original_url="https://review.example.com/direct",
+        title="Original",
+        date_added="0",
+        original_folder="Review",
+        bucket="MANUAL_REVIEW",
+    )
+    report.write_report([item])
+    revision = review.report_revision()
+    path = config.CLASSIFICATION_REPORT
+    path.write_text(path.read_text(encoding="utf-8").replace("MANUAL_REVIEW", "ARTICLE"), encoding="utf-8")
+    row = {
+        "url": item.original_url,
+        "bucket": "BOOKMARK",
+        "category": "Web Utilities & Services",
+        "tags": "",
+        "title": "Browser edit",
+    }
+    saved, errors = review.save_report([row], revision=revision)
+    assert saved == 0
+    assert "changed since this tab loaded" in errors[0]
+
+
+@pytest.mark.parametrize(
+    ("source_url", "src", "expected"),
+    [
+        (
+            "https://web.archive.org/web/20200101000000/https://example.org/article",
+            "/web/20200101000000im_/https://example.org/img/pic.jpg",
+            "https://web.archive.org/web/20200101000000im_/https://example.org/img/pic.jpg",
+        ),
+        (
+            "https://web.archive.org/web/20200101000000/https://example.org/article",
+            "https://web.archive.org/web/20200101000000im_/https://example.org/img/pic.jpg",
+            "https://web.archive.org/web/20200101000000im_/https://example.org/img/pic.jpg",
+        ),
+        (
+            "https://web.archive.org/web/20200101000000/https://example.org/post/page",
+            "../images/pic.jpg",
+            "https://web.archive.org/web/20200101000000im_/https://example.org/images/pic.jpg",
+        ),
+        (
+            "https://example.org/article",
+            "../images/pic.jpg",
+            "https://example.org/images/pic.jpg",
+        ),
+    ],
+)
+def test_archived_and_live_image_downloader_urls(monkeypatch, source_url, src, expected):
+    captured = []
+
+    async def fake_download(_session, url, _dest):
+        captured.append(url)
+        return None
+
+    monkeypatch.setattr(obsidian, "_download_image", fake_download)
+    asyncio.run(obsidian._rewrite_images(object(), f"![Picture]({src})", source_url, "note"))
+    assert captured == [expected]
