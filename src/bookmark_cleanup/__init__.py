@@ -8,6 +8,8 @@ __all__ = [
     "obsidian",
     "profile_detect",
     "report",
+    "review",
+    "selftest",
     "taxonomy",
     "triage",
 ]

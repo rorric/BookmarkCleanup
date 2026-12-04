@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import tempfile
 from pathlib import Path
 
 # --------------------------------------------------------------------------- paths
@@ -36,14 +37,34 @@ BOOKMARKS_CLEAN_HTML = OUTPUT_DIR / "bookmarks_clean.html"
 def path_guard(path: Path | str) -> Path:
     """Resolve *path* and assert it lives inside the project root.
 
-    Raises ``ValueError`` if the resolved path escapes the project. Use for every
-    write so we never modify anything outside this folder.
+    Raises ``ValueError`` if the resolved path escapes :data:`PROJECT_ROOT`.
     """
     p = Path(path).resolve()
     root = PROJECT_ROOT.resolve()
     if p != root and root not in p.parents:
-        raise ValueError(f"refusing to write outside project root: {p}")
+        raise ValueError(f"path escapes project root: {p}")
     return p
+
+
+def atomic_write_text(path: Path, text: str, encoding: str = "utf-8") -> None:
+    """Write *text* to *path* atomically via a temp file + ``os.replace``.
+
+    The temp file is created in the destination directory so the replace stays on
+    the same filesystem. The destination must already pass :func:`path_guard`.
+    """
+    path = path_guard(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding=encoding, newline="") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def ensure_dirs() -> None:
@@ -82,6 +103,7 @@ def default_edge_data_dir() -> Path:
 MAX_CONCURRENCY = 10
 REQUEST_TIMEOUT = 10.0  # seconds
 HTML_CACHE_MAX_BYTES = 5 * 1024 * 1024  # 5 MB ceiling for caching GET bodies
+VERIFY_SSL = False  # personal-use default; flip to True to verify certs
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 Edg/124.0.0.0"

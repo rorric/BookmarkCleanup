@@ -21,6 +21,7 @@ BrowserBookmarkCleaner audits personal Microsoft Edge bookmarks and prepares an 
 
 ## 3. Verification before handoff
 
+- Run the fast contract gate with `python scripts/main.py --self-test` after any pipeline change. Exit `0` means pass; exit `73` is dedicated to a broken contract (normal pipeline codes are `0`/`1`/`2`). Fix a `73` before handoff.
 - Run the unit suite with `python -m pytest tests/ -q` and the integration fixture with `python tests/e2e_fixture.py`. Run both in a disposable copy containing the changes under review. Tests write to project paths, and the integration fixture clears `output/` and replaces the input copies.
 - For offline integration verification, mock the article fetch used by `bookmark_cleanup.obsidian.fetch_html` as well. The current fixture patches the fetch in `liveness`, while the note exporter holds its own imported reference. Disclose any harness adjustment in the handoff.
 - Run the repository-configured linter and type checker when available. This project currently configures neither. Leave the corresponding checkbox unchecked and state the reason when a check is unavailable or was skipped.

@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections import defaultdict
 from html import escape
 
-from .config import BOOKMARKS_CLEAN_HTML, path_guard
+from .config import BOOKMARKS_CLEAN_HTML, atomic_write_text, path_guard
 
 # Edge/Chrome epoch offset: 1601-01-01 -> 1970-01-01, in seconds.
 _EDGE_EPOCH_OFFSET = 11644473600
@@ -93,5 +93,5 @@ def render(tree: dict, extra_buckets: dict[str, list]) -> str:
 
     parts.append("</DL><p>\n")
     html = "".join(parts)
-    path_guard(BOOKMARKS_CLEAN_HTML).write_text(html, encoding="utf-8")
+    atomic_write_text(path_guard(BOOKMARKS_CLEAN_HTML), html)
     return html

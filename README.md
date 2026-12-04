@@ -48,7 +48,8 @@ and `title` are editable; source URL, status, flags, and folder metadata are pre
 python scripts/main.py --approve --profile "Default"
 ```
 
-Produces:
+Pass 2 consumes `output/classification_report.csv` directly (no network re-run) and
+generates:
 
 - `output/obsidian_import/*.md` — clean Markdown notes (with `attachments/`) for `ARTICLE` items
 - `output/bookmarks_clean.html` — Netscape bookmarks HTML (`BOOKMARK` + `MANUAL_REVIEW` +
@@ -59,12 +60,13 @@ Produces:
 
 | Flag | Meaning |
 |------|---------|
-| `--approve` | Run Phase 3 after review (honors manual edits in `classification_report.csv`) |
-| `--profile NAME` | Profile folder name (`Default`, `Profile 1`, …) when auto-detect is ambiguous |
-| `--edge-data-dir PATH` | Override the Edge `User Data` directory (also `EDGE_DATA_DIR` env var) |
-| `--force` | Re-copy the backup even if `input/Bookmarks_backup.json` exists |
-| `-y`, `--yes` | Skip interactive profile confirmation prompt |
+| `--approve` | Run Phase 3 from `classification_report.csv` (no network re-run) |
+| `--profile NAME` | Profile folder name (`Default`, `Profile 1`, …) |
+| `--edge-data-dir PATH` | Override Edge User Data dir (also `EDGE_DATA_DIR`) |
+| `--force` | Re-copy backup even if `input/Bookmarks_backup.json` exists |
+| `-y`, `--yes` | Skip interactive profile confirmation |
 | `--review` | Open the local classification review interface |
+| `--self-test` | Offline contract smoke test; exit `0` = pass, `73` = broken contract |
 
 ## Guarantees
 
@@ -79,7 +81,11 @@ Produces:
 ```bash
 python -m pytest tests/ -q          # unit tests (no network)
 python tests/e2e_fixture.py         # end-to-end pass-1 + pass-2 on fixtures (mocked network)
+python scripts/main.py --self-test  # fast offline contract gate (exit 73 on break)
 ```
+
+Before handing off, run `--self-test`. Exit code `73` means a breaking change was
+introduced; normal pipeline codes are `0`/`1`/`2` only.
 
 ## Layout
 
