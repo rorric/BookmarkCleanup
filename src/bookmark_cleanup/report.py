@@ -7,10 +7,12 @@ to ``classification_report.csv``).
 from __future__ import annotations
 
 import csv
+import io
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from .config import CATEGORIES, CLASSIFICATION_REPORT, path_guard
+from .config import CATEGORIES, CLASSIFICATION_REPORT, atomic_write_text, path_guard
+from .normalize import BookmarkItem
 
 VALID_BUCKETS = {"BOOKMARK", "ARTICLE", "MANUAL_REVIEW", "Dead_Unarchived"}
 
@@ -32,33 +34,34 @@ def _fmt_flags(flags: list[str]) -> str:
 
 
 def write_report(items) -> None:
-    path = path_guard(CLASSIFICATION_REPORT)
-    with path.open("w", encoding="utf-8", newline="") as fh:
-        writer = csv.DictWriter(fh, fieldnames=COLUMNS)
-        writer.writeheader()
-        for it in items:
-            final = it.wayback_url or it.final_url or it.url
-            writer.writerow(
-                {
-                    "original_folder": it.original_folder,
-                    "url": it.original_url,
-                    "final_or_wayback_url": final,
-                    "http_status": it.http_status,
-                    "flags": _fmt_flags(it.flags),
-                    "bucket": it.bucket or "UNTRIAGED",
-                    "category": it.category,
-                    "tags": "; ".join(it.tags),
-                    "title": it.title_final or it.title,
-                }
-            )
+    buf = io.StringIO(newline="")
+    writer = csv.DictWriter(buf, fieldnames=COLUMNS)
+    writer.writeheader()
+    for it in items:
+        final = it.wayback_url or it.final_url or it.url
+        writer.writerow(
+            {
+                "original_folder": it.original_folder,
+                "url": it.original_url,
+                "final_or_wayback_url": final,
+                "http_status": it.http_status,
+                "flags": _fmt_flags(it.flags),
+                "bucket": it.bucket or "UNTRIAGED",
+                "category": it.category,
+                "tags": "; ".join(it.tags),
+                "title": it.title_final or it.title,
+            }
+        )
+    atomic_write_text(path_guard(CLASSIFICATION_REPORT), buf.getvalue())
 
 
-def apply_report_overrides(items, report_path: Path = CLASSIFICATION_REPORT) -> int:
+def apply_report_overrides(items, report_path: Path | None = None) -> int:
     """Apply manual edits from ``classification_report.csv`` back onto *items*.
 
     Matches rows by ``url`` (``original_url``) and updates ``bucket``, ``category``,
     ``tags``, and ``title_final`` when modified. Returns the number of overridden items.
     """
+    report_path = report_path or CLASSIFICATION_REPORT
     if not report_path.exists():
         return 0
     by_url = {it.original_url: it for it in items}
@@ -98,13 +101,66 @@ def apply_report_overrides(items, report_path: Path = CLASSIFICATION_REPORT) -> 
     return overridden
 
 
-def summarize(items, bar_excluded: int) -> str:
+def load_items_from_report(report_path: Path | None = None) -> list[BookmarkItem]:
+    """Rebuild ``BookmarkItem`` objects from the approved review CSV.
+
+    Used by ``--approve`` to consume the review checkpoint directly without
+    re-running liveness, HTML fetch, Wayback, or triage. Each row is validated
+    with the same rules as :func:`apply_report_overrides`.
+    """
+    report_path = report_path or CLASSIFICATION_REPORT
+    items: list[BookmarkItem] = []
+    with path_guard(report_path).open("r", encoding="utf-8", newline="") as fh:
+        for row in csv.DictReader(fh):
+            url = (row.get("url") or "").strip()
+            if not url:
+                raise ValueError("review row is missing a URL")
+            bucket = (row.get("bucket") or "").strip()
+            if bucket not in VALID_BUCKETS:
+                raise ValueError(f"invalid bucket for {url}: {bucket!r}")
+            category = (row.get("category") or "").strip()
+            if category and category not in CATEGORIES:
+                raise ValueError(f"invalid category for {url}: {category!r}")
+            if bucket in ("BOOKMARK", "ARTICLE") and not category:
+                raise ValueError(f"category is required for {bucket} item {url}")
+            final = (row.get("final_or_wayback_url") or "").strip()
+            wayback_url = final if "web.archive.org" in final else ""
+            final_url = "" if wayback_url else final
+            try:
+                status = int((row.get("http_status") or "0").strip() or 0)
+            except ValueError:
+                status = 0
+            flags = [f.strip() for f in (row.get("flags") or "").split(";") if f.strip()]
+            tags = [t.strip() for t in (row.get("tags") or "").split(";") if t.strip()]
+            title = (row.get("title") or "").strip()
+            items.append(
+                BookmarkItem(
+                    url=final_url or wayback_url or url,
+                    original_url=url,
+                    title=title,
+                    date_added="0",
+                    original_folder=(row.get("original_folder") or "").strip(),
+                    final_url=final_url,
+                    http_status=status,
+                    flags=flags,
+                    bucket=bucket,
+                    category=category,
+                    tags=tags,
+                    wayback_url=wayback_url,
+                    title_final=title,
+                )
+            )
+    return items
+
+
+def summarize(items, bar_excluded: int | None) -> str:
     buckets = Counter(it.bucket or "UNTRIAGED" for it in items)
     lines = [
         "=== BookmarkCleanup summary ===",
         f"Processed links: {len(items)}",
-        f"Favorites bar items safely excluded: {bar_excluded}",
     ]
+    if bar_excluded is not None:
+        lines.append(f"Favorites bar items safely excluded: {bar_excluded}")
     for b in ("BOOKMARK", "ARTICLE", "MANUAL_REVIEW", "Dead_Unarchived", "UNTRIAGED"):
         if buckets.get(b):
             lines.append(f"  {b}: {buckets[b]}")

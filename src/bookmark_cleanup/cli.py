@@ -3,9 +3,9 @@
 Pass 1 (default): Phases 1-2 -> writes classification_report.csv + proposed tree, prints a
 summary, exits 0 ("review needed").
 
-Pass 2 (``--approve``): re-runs the (cached) pipeline, honors any manual edits made in
-``output/classification_report.csv``, and generates Phase 3 outputs (Obsidian Markdown +
-clean Edge bookmarks HTML).
+Pass 2 (``--approve``): consumes ``output/classification_report.csv`` directly (no
+network re-run), applies manual edits, and generates Phase 3 outputs (Obsidian
+Markdown + clean Edge bookmarks HTML).
 
 Never writes outside the project folder; never modifies live Edge files or the Favorites bar.
 """
@@ -34,6 +34,7 @@ from . import (
     triage,
 )
 from .config import PROGRESS_FILE, default_edge_data_dir, ensure_dirs
+from .selftest import run_self_test
 
 
 def _log(msg: str) -> None:
@@ -61,6 +62,41 @@ def _confirm_profile(chosen: profile_detect.Profile, auto_yes: bool) -> bool:
     return ans in ("", "y", "yes")
 
 
+async def _run_approve() -> int:
+    """Phase 3 from the approved CSV only. No liveness/HTML/Wayback/triage."""
+    ensure_dirs()
+    if not config.CLASSIFICATION_REPORT.exists():
+        _log(f"Missing {config.CLASSIFICATION_REPORT.name}; run pass 1 first.")
+        return 2
+    try:
+        items = report.load_items_from_report(config.CLASSIFICATION_REPORT)
+    except ValueError as exc:
+        _log(f"Invalid review report: {exc}")
+        return 2
+    _log(f"Loaded {len(items)} approved items from {config.CLASSIFICATION_REPORT.name}")
+
+    tree = taxonomy.build_tree(items)
+
+    print(report.summarize(items, None))
+    print(report.proposed_tree_text(tree))
+
+    clipped = _dt.date.today().isoformat()
+    articles = [it for it in items if it.bucket == "ARTICLE"]
+    connector = aiohttp.TCPConnector(limit=config.MAX_CONCURRENCY, ssl=config.VERIFY_SSL)
+    async with aiohttp.ClientSession(connector=connector) as session:
+        notes = await obsidian.build_notes(session, articles, clipped)
+    _log(f"Wrote {len(notes)} Obsidian notes")
+
+    extra = {
+        "MANUAL_REVIEW": [it for it in items if it.bucket == "MANUAL_REVIEW"],
+        "Dead_Unarchived": [it for it in items if it.bucket == "Dead_Unarchived"],
+    }
+    bookmarks_export.render(tree, extra)
+    _log(f"Wrote {config.BOOKMARKS_CLEAN_HTML}")
+    print("\nDone. Outputs in output/.")
+    return 0
+
+
 async def run(
     approve: bool,
     profile: str | None,
@@ -68,6 +104,9 @@ async def run(
     force: bool,
     auto_yes: bool = False,
 ) -> int:
+    if approve:
+        return await _run_approve()
+
     ensure_dirs()
 
     # ---- Phase 1.1: detect + select + confirm + copy profile
@@ -99,7 +138,7 @@ async def run(
     live = await liveness.check_all([it.url for it in items], progress_cb=prog)
 
     # ---- Phase 1.4/1.5 + 2.1: classify + triage (needs HTML)
-    connector = aiohttp.TCPConnector(limit=config.MAX_CONCURRENCY, ssl=False)
+    connector = aiohttp.TCPConnector(limit=config.MAX_CONCURRENCY, ssl=config.VERIFY_SSL)
     async with aiohttp.ClientSession(connector=connector) as session:
         # First pass: classify corner cases (no html needed for status-only).
         for it in items:
@@ -113,8 +152,10 @@ async def run(
             and "Blocked" not in it.flags
             and not _is_non_html_content(live[it.url].content_type)
         ]
+        html_by_url: dict[str, str] = {}
         for it in need_html:
             html = await _load_html(session, it.final_url or it.url)
+            html_by_url[it.final_url or it.url] = html
             classify.classify_one(it, live[it.url], html=html)
 
         # Wayback salvage for dead items.
@@ -134,51 +175,22 @@ async def run(
             if it.bucket:
                 continue
             url = it.wayback_url or it.final_url or it.url
-            html = "" if _is_non_html_content(it.content_type) else await _load_html(session, url)
+            html = "" if _is_non_html_content(it.content_type) else html_by_url.get(url, await _load_html(session, url))
             await triage.triage_with_pagination(it, html, lambda u: _load_html(session, u))
 
     # ---- Phase 2.2: taxonomy
     taxonomy.assign_categories(items)
 
-    # In --approve mode, honor any manual edits made in classification_report.csv.
-    if approve and config.CLASSIFICATION_REPORT.exists():
-        try:
-            overridden = report.apply_report_overrides(items)
-        except ValueError as exc:
-            _log(f"Invalid review report: {exc}")
-            return 2
-        if overridden:
-            _log(f"Applied {overridden} manual override(s) from {config.CLASSIFICATION_REPORT.name}")
-
     tree = taxonomy.build_tree(items)
 
     # ---- Phase 2.3: report + checkpoint
-    if not approve or not config.CLASSIFICATION_REPORT.exists():
-        report.write_report(items)
+    report.write_report(items)
     print(report.summarize(items, bar_excluded))
     print(report.proposed_tree_text(tree))
     _write_progress(items)
 
-    if not approve:
-        print("\nReview output/classification_report.csv and the tree above.")
-        print("Re-run with --approve to generate final outputs.")
-        return 0
-
-    # ---- Phase 3: final outputs
-    clipped = _dt.date.today().isoformat()
-    articles = [it for it in items if it.bucket == "ARTICLE"]
-    connector = aiohttp.TCPConnector(limit=config.MAX_CONCURRENCY, ssl=False)
-    async with aiohttp.ClientSession(connector=connector) as session:
-        notes = await obsidian.build_notes(session, articles, clipped)
-    _log(f"Wrote {len(notes)} Obsidian notes")
-
-    extra = {
-        "MANUAL_REVIEW": [it for it in items if it.bucket == "MANUAL_REVIEW"],
-        "Dead_Unarchived": [it for it in items if it.bucket == "Dead_Unarchived"],
-    }
-    bookmarks_export.render(tree, extra)
-    _log(f"Wrote {config.BOOKMARKS_CLEAN_HTML}")
-    print("\nDone. Outputs in output/.")
+    print("\nReview output/classification_report.csv and the tree above.")
+    print("Re-run with --approve to generate final outputs.")
     return 0
 
 
@@ -190,13 +202,17 @@ def _write_progress(items) -> None:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Clean personal Edge bookmarks (never the Favorites bar).")
-    ap.add_argument("--approve", action="store_true", help="run Phase 3 after review")
+    ap.add_argument("--approve", action="store_true", help="run Phase 3 from the approved CSV")
     ap.add_argument("--profile", help="profile folder name (e.g. Default, Profile 1)")
     ap.add_argument("--edge-data-dir", type=Path, help="override Edge User Data dir")
     ap.add_argument("--force", action="store_true", help="re-copy backup even if it exists")
     ap.add_argument("-y", "--yes", action="store_true", help="skip interactive profile confirmation")
     ap.add_argument("--review", action="store_true", help="open the local classification review interface")
+    ap.add_argument("--self-test", action="store_true", help="run the offline contract smoke test")
     args = ap.parse_args(argv)
+
+    if args.self_test:
+        return run_self_test()
 
     if args.review and args.approve:
         _log("Use --review or --approve, not both.")
