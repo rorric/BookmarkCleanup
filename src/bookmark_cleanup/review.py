@@ -181,8 +181,13 @@ _PAGE = r"""<!doctype html>
 body{margin:0;background:#111827;color:#e5e7eb;font:15px system-ui,sans-serif}
 header{position:sticky;top:0;background:#1f2937;padding:12px;border-bottom:1px solid #4b5563;z-index:2}
 h1{font-size:20px;margin:0 0 8px}.controls{display:flex;flex-wrap:wrap;gap:8px}
-input,select,button{padding:7px;border:1px solid #6b7280;border-radius:5px;background:#111827;color:inherit}
+input,button{padding:7px;border:1px solid #6b7280;border-radius:5px;background:#111827;color:inherit}
 button{cursor:pointer}button.primary{background:#2563eb}#status{min-height:1.5em;color:#93c5fd}
+.pill-group{display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+.pill-group button{border-radius:999px;padding:5px 9px;font-size:13px;background:#111827}
+.pill-group button[aria-pressed="true"]{background:#2563eb;border-color:#93c5fd;color:white}
+.pill-group.compact button{font-size:12px;padding:4px 8px}
+.category-pills{max-width:270px}.category-pills button{max-width:260px}
 #category-manager{padding:10px 12px;background:#1f2937;border-bottom:1px solid #4b5563}
 #category-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:6px;margin:10px 0}
 .category-entry{display:flex;gap:6px}.category-entry input{flex:1;min-width:0}
@@ -196,8 +201,8 @@ tr[tabindex]{outline:none}tr[tabindex]:focus{outline:3px solid #60a5fa;outline-o
 <h1>BookmarkCleanup Review</h1>
 <div class="controls">
 <input id="search" type="search" placeholder="Search title, URL, folder, category">
-<select id="filter"><option value="">All buckets</option></select>
-<select id="bulk"><option value="">Bulk classify as…</option></select>
+<div id="filter" class="pill-group compact" aria-label="Filter by bucket"></div>
+<div id="bulk" class="pill-group compact" aria-label="Bulk classification"></div>
 <button id="apply">Apply to checked</button><button id="save" class="primary">Save all changes</button>
 </div><div id="status"></div></header>
 <details id="category-manager"><summary>Manage categories</summary>
@@ -214,7 +219,10 @@ const BUCKETS=["BOOKMARK","ARTICLE","MANUAL_REVIEW","Dead_Unarchived"];
 let categories=[];let categoryDraft=[];let categoryRevision=null;
 let rows=[];let revision=null;let activeUrl=null;const selected=new Set();
 const esc=value=>String(value??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const opts=(values,current)=>values.map(v=>`<option value="${esc(v)}"${v===current?" selected":""}>${esc(v||"(choose category)")}</option>`).join("");
+const pills=(field,values,current,extra="")=>`<div class="pill-group ${extra}" role="group" aria-label="${esc(field)}">${values.map(v=>{
+ const label=v||"(uncategorized)";
+ return `<button type="button" data-field="${esc(field)}" data-value="${esc(v)}" aria-pressed="${v===current?"true":"false"}">${esc(label)}</button>`;
+ }).join("")}</div>`;
 function safeHref(value){try{const u=new URL(value);return ["http:","https:"].includes(u.protocol)?u.href:""}catch{return ""}}
 function renderCategories(){
  document.querySelector("#category-list").innerHTML=categoryDraft.map((category,i)=>
@@ -223,7 +231,7 @@ function renderCategories(){
  ).join("");
 }
 function visibleRows(){
- const term=document.querySelector("#search").value.toLowerCase(),bucket=document.querySelector("#filter").value;
+ const term=document.querySelector("#search").value.toLowerCase(),bucket=document.querySelector("#filter button[aria-pressed='true']")?.dataset.value||"";
  return [...rows].sort((a,b)=>Number(b.bucket==="MANUAL_REVIEW")-Number(a.bucket==="MANUAL_REVIEW")).filter(r=>{
   const text=`${r.title} ${r.url} ${r.original_folder} ${r.category}`.toLowerCase();
   return (!term||text.includes(term))&&(!bucket||r.bucket===bucket);
@@ -237,7 +245,7 @@ function focusActiveRow(preferredUrl){
  });
 }
 function render(focusUrl){
- const term=document.querySelector("#search").value.toLowerCase(),bucket=document.querySelector("#filter").value;
+ const term=document.querySelector("#search").value.toLowerCase(),bucket=document.querySelector("#filter button[aria-pressed='true']")?.dataset.value||"";
  const body=document.querySelector("#rows");
  body.innerHTML=rows.map((r,i)=>({r,i})).sort((a,b)=>
    Number(b.r.bucket==="MANUAL_REVIEW")-Number(a.r.bucket==="MANUAL_REVIEW")
@@ -249,8 +257,8 @@ function render(focusUrl){
    return `<tr data-index="${i}" data-url="${esc(r.url)}" tabindex="0" aria-label="Review ${esc(r.title)}" class="${r.bucket==="MANUAL_REVIEW"?"manual":""}">
    <td><input class="check" type="checkbox"${selected.has(r.url)?" checked":""}></td>
    <td class="title"><input data-field="title" value="${esc(r.title)}"></td>
-   <td><select data-field="bucket">${opts(BUCKETS,r.bucket)}</select></td>
-   <td><select data-field="category"><option value="">(choose category)</option>${opts(categories,r.category)}</select></td>
+   <td>${pills("bucket",BUCKETS,r.bucket,"compact")}</td>
+   <td>${pills("category",["",...categories],r.category,"category-pills")}</td>
    <td class="tags"><input data-field="tags" value="${esc(r.tags)}"></td>
    <td class="url">${url}</td><td>${esc(r.flags)}<br>Status ${esc(r.http_status)}</td>
    <td>${esc(r.original_folder)}</td></tr>`;
@@ -268,10 +276,18 @@ async function load(){
   const payload=await response.json();rows=payload.rows;revision=payload.revision;render();document.querySelector("#status").textContent=`${rows.length} items loaded; manual review is shown first.`;
  }catch(error){document.querySelector("#status").textContent=`Unable to load report: ${error.message}`;}
 }
-document.querySelector("#filter").innerHTML+=[...BUCKETS].map(v=>`<option>${esc(v)}</option>`).join("");
-document.querySelector("#bulk").innerHTML+=[...BUCKETS].map(v=>`<option>${esc(v)}</option>`).join("");
+document.querySelector("#filter").innerHTML=pills("filter",["",...BUCKETS],"");
+document.querySelector("#filter").querySelector("button").textContent="All buckets";
+document.querySelector("#bulk").innerHTML=pills("bulk",BUCKETS,"");
 document.querySelector("#rows").addEventListener("input",event=>{
  const tr=event.target.closest("tr"),field=event.target.dataset.field;if(tr&&field)rows[Number(tr.dataset.index)][field]=event.target.value;
+});
+document.querySelector("#rows").addEventListener("click",event=>{
+ const button=event.target.closest("button[data-field]");if(!button)return;
+ const tr=button.closest("tr");if(!tr)return;
+ const field=button.dataset.field,value=button.dataset.value;
+ rows[Number(tr.dataset.index)][field]=value;
+ render(tr.dataset.url);
 });
 document.querySelector("#rows").addEventListener("change",event=>{
  const tr=event.target.closest("tr");if(!tr)return;
@@ -303,12 +319,20 @@ document.querySelector("#save-categories").addEventListener("click",async()=>{
  }catch(error){status.textContent=`Category save failed: ${error.message}`;}
 });
 document.querySelector("#search").addEventListener("input",render);
-document.querySelector("#filter").addEventListener("change",render);
+document.querySelector("#filter").addEventListener("click",event=>{
+ const button=event.target.closest("button[data-field='filter']");if(!button)return;
+ document.querySelectorAll("#filter button").forEach(pill=>pill.setAttribute("aria-pressed",pill===button?"true":"false"));
+ render();
+});
 document.querySelector("#all").addEventListener("change",event=>document.querySelectorAll("#rows tr").forEach(tr=>{
  const check=tr.querySelector(".check"),url=rows[Number(tr.dataset.index)].url;check.checked=event.target.checked;
  event.target.checked?selected.add(url):selected.delete(url);
 }));
-document.querySelector("#apply").addEventListener("click",()=>{const bucket=document.querySelector("#bulk").value;if(!bucket)return;
+document.querySelector("#bulk").addEventListener("click",event=>{
+ const button=event.target.closest("button[data-field='bulk']");if(!button)return;
+ document.querySelectorAll("#bulk button").forEach(pill=>pill.setAttribute("aria-pressed",pill===button?"true":"false"));
+});
+document.querySelector("#apply").addEventListener("click",()=>{const bucket=document.querySelector("#bulk button[aria-pressed='true']")?.dataset.value||"";if(!bucket)return;
  rows.forEach(r=>{if(selected.has(r.url))r.bucket=bucket});render();});
 document.querySelector("#save").addEventListener("click",async()=>{
  const status=document.querySelector("#status");status.textContent="Saving…";
@@ -320,7 +344,7 @@ document.querySelector("#save").addEventListener("click",async()=>{
 });
 document.addEventListener("keydown",event=>{
  if(!(event.target instanceof Element))return;
- const tr=event.target.closest("tr");if(!tr||["INPUT","SELECT","TEXTAREA"].includes(event.target.tagName)||event.ctrlKey||event.metaKey||event.altKey)return;
+ const tr=event.target.closest("tr");if(!tr||["INPUT","SELECT","TEXTAREA","BUTTON"].includes(event.target.tagName)||event.ctrlKey||event.metaKey||event.altKey)return;
  const bucket={b:"BOOKMARK",a:"ARTICLE",m:"MANUAL_REVIEW",d:"Dead_Unarchived"}[event.key.toLowerCase()];
  if(bucket){
   const visible=visibleRows(),url=rows[Number(tr.dataset.index)].url;

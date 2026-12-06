@@ -60,7 +60,7 @@ Set up a modular Python project (`src/bookmark_cleanup/`, `scripts/`, `input/`, 
 3. **Mandatory Editable Review Checkpoint:**
    * Export `output/classification_report.csv` listing every processed link's `original_folder`, `url`, `final_or_wayback_url`, `http_status`, `flags` (e.g., `Multi-chapter book`, `Stitched 3 pages`, `Document (PDF)`, `JS Shell`, `Archived`), `bucket`, `category`, `tags`, and `title`.
    * **Stop here and display** summary counts (including how many Favorites bar items were safely excluded) and the proposed ≤3-level folder tree so the user can review or edit `output/classification_report.csv` before generating final outputs.
-   * The default review mechanism may also run as `--review`, opening a lightweight loopback-only browser interface at `http://127.0.0.1:8765/`. It must provide bucket/category dropdowns, title/tag editing, filtering, checked-row bulk classification, and keyboard shortcuts. It saves valid edits back into `output/classification_report.csv`; direct CSV editing remains supported as the file-based fallback.
+   * The default review mechanism may also run as `--review`, opening a lightweight loopback-only browser interface at `http://127.0.0.1:8765/`. It must provide bucket/category pill controls, title/tag editing, filtering, checked-row bulk classification, and keyboard shortcuts. It saves valid edits back into `output/classification_report.csv`; direct CSV editing remains supported as the file-based fallback.
 
 ### Review Interface Rationale and Design
 
