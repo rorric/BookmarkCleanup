@@ -316,6 +316,16 @@ def test_review_prioritizes_manual_review_stably():
     ]
 
 
+def test_review_uses_pill_controls_instead_of_dropdowns():
+    assert 'id="filter" class="pill-group compact"' in review._PAGE
+    assert 'id="bulk" class="pill-group compact"' in review._PAGE
+    assert 'pills("bucket",BUCKETS,r.bucket,"compact")' in review._PAGE
+    assert 'pills("category",["",...CATEGORIES],r.category,"category-pills")' in review._PAGE
+    assert 'data-field="${esc(field)}"' in review._PAGE
+    assert '<select data-field="category">' not in review._PAGE
+    assert '<select data-field="bucket">' not in review._PAGE
+
+
 def test_review_preserves_noneditable_csv_columns():
     item = normalize.BookmarkItem(
         url="https://review.example.com/item",
