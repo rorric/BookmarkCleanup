@@ -11,7 +11,7 @@ import io
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from .config import CATEGORIES, CLASSIFICATION_REPORT, atomic_write_text, path_guard
+from .config import CLASSIFICATION_REPORT, atomic_write_text, get_categories, path_guard
 from .normalize import BookmarkItem
 
 VALID_BUCKETS = {"BOOKMARK", "ARTICLE", "MANUAL_REVIEW", "Dead_Unarchived"}
@@ -62,6 +62,7 @@ def apply_report_overrides(items, report_path: Path | None = None) -> int:
     ``tags``, and ``title_final`` when modified. Returns the number of overridden items.
     """
     report_path = report_path or CLASSIFICATION_REPORT
+    categories = get_categories()
     if not report_path.exists():
         return 0
     by_url = {it.original_url: it for it in items}
@@ -81,7 +82,7 @@ def apply_report_overrides(items, report_path: Path | None = None) -> int:
                 it.bucket = new_bucket
                 changed = True
             new_cat = (row.get("category") or "").strip()
-            if new_cat and new_cat not in CATEGORIES:
+            if new_cat and new_cat not in categories:
                 raise ValueError(f"invalid category for {it.original_url}: {new_cat!r}")
             if new_cat and new_cat != it.category:
                 it.category = new_cat
@@ -109,6 +110,7 @@ def load_items_from_report(report_path: Path | None = None) -> list[BookmarkItem
     with the same rules as :func:`apply_report_overrides`.
     """
     report_path = report_path or CLASSIFICATION_REPORT
+    categories = get_categories()
     items: list[BookmarkItem] = []
     with path_guard(report_path).open("r", encoding="utf-8", newline="") as fh:
         for row in csv.DictReader(fh):
@@ -119,7 +121,7 @@ def load_items_from_report(report_path: Path | None = None) -> list[BookmarkItem
             if bucket not in VALID_BUCKETS:
                 raise ValueError(f"invalid bucket for {url}: {bucket!r}")
             category = (row.get("category") or "").strip()
-            if category and category not in CATEGORIES:
+            if category and category not in categories:
                 raise ValueError(f"invalid category for {url}: {category!r}")
             if bucket in ("BOOKMARK", "ARTICLE") and not category:
                 raise ValueError(f"category is required for {bucket} item {url}")

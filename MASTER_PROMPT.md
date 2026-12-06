@@ -42,18 +42,25 @@ Set up a modular Python project (`src/bookmark_cleanup/`, `scripts/`, `input/`, 
 
 2. **Classify by Functional Link Nature (≤3-Level Hierarchy):**
    * Group `BOOKMARK` items (and assign matching YAML tags to `ARTICLE` items) based on domain-level hints and word-boundary keyword scoring across the **nature of the site**:
-     * *Academic & Research*
-     * *Anime, Manga & Novels*
-     * *Dev, AI & Data Tools*
-     * *Web Utilities & Services*
-     * *Lifestyle & Reference*
+     * *Learn & Research*
+     * *Build & Create*
+     * *Tools & Productivity*
+     * *Read & Reference*
+     * *Media & Entertainment*
+     * *Communities & Communication*
+     * *Personal Life*
+   * Users can rename, add, and remove categories in the local review interface. Persist the list
+     in `settings/categories.json`; block removing or renaming any category still assigned in the
+     review report until those bookmarks are reassigned. For an in-use rename, add the new category,
+     reassign the affected bookmarks, then remove the old category. Newly added categories are
+     available for manual review; automatic AI categorization is a future design discussion.
    * Organize `BOOKMARK` items into a **maximum depth of 3 levels** (`Category / Subfolder / Sub-subfolder`) derived from cleaned `original_folder` segments (ignoring generic names like `New folder`, `Favorites`, `Imported`).
    * Merge subfolders with fewer than 4 links bottom-up into their parent folder (Level 3 → Level 2 → Category root).
 
 3. **Mandatory Editable Review Checkpoint:**
    * Export `output/classification_report.csv` listing every processed link's `original_folder`, `url`, `final_or_wayback_url`, `http_status`, `flags` (e.g., `Multi-chapter book`, `Stitched 3 pages`, `Document (PDF)`, `JS Shell`, `Archived`), `bucket`, `category`, `tags`, and `title`.
    * **Stop here and display** summary counts (including how many Favorites bar items were safely excluded) and the proposed ≤3-level folder tree so the user can review or edit `output/classification_report.csv` before generating final outputs.
-   * The default review mechanism may also run as `--review`, opening a lightweight loopback-only browser interface at `http://127.0.0.1:8765/`. It must provide bucket/category dropdowns, title/tag editing, filtering, checked-row bulk classification, and keyboard shortcuts. It saves valid edits back into `output/classification_report.csv`; direct CSV editing remains supported as the file-based fallback.
+   * The default review mechanism may also run as `--review`, opening a lightweight loopback-only browser interface at `http://127.0.0.1:8765/`. It must provide bucket/category pill controls, title/tag editing, filtering, checked-row bulk classification, and keyboard shortcuts. It saves valid edits back into `output/classification_report.csv`; direct CSV editing remains supported as the file-based fallback.
 
 ### Review Interface Rationale and Design
 
@@ -63,6 +70,7 @@ Directly editing a large CSV is error-prone and impractical for many ambiguous l
 * **Local-only:** Bind only to `127.0.0.1`. Do not expose the interface to the network or add authentication services.
 * **Existing format:** Read and save `output/classification_report.csv`; do not introduce a competing database or state format.
 * **Safety:** Validate bucket and category values before writing. Preserve all non-edited columns. Continue to prohibit live Edge writes and project writes outside `path_guard`.
+* **Category management:** Provide the seven defaults above, allow category names to be edited/added/removed in the local UI, persist them in `settings/categories.json`, and reject changes that leave saved report rows assigned to removed or renamed categories.
 * **Conflict safety:** Hash the loaded CSV as a review revision. Require that revision on save, serialize concurrent save/revision checks, and return a new revision after success. On conflict, preserve browser edits and explain reload/reapply recovery.
 * **Speed:** Surface manual-review items and filters first. Support bulk actions and keyboard shortcuts (`B`, `A`, `M`, `D`) for BOOKMARK, ARTICLE, MANUAL_REVIEW, and Dead_Unarchived. Keep a visible focusable active row and move focus to the next visible row after classification.
 * **Fallback:** If the browser interface is unavailable, the user may edit the CSV directly and run `--approve`.

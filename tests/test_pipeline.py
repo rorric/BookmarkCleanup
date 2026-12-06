@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 from pathlib import Path
+from http.server import ThreadingHTTPServer
+from urllib.request import Request, urlopen
 
 import pytest
 
@@ -158,7 +161,7 @@ def test_pdf_routed_to_bookmark():
 
 # --------------------------------------------------------------------------- taxonomy (<= 3 levels)
 def test_category_and_3_level_tree_merging():
-    # 5 items in Python/Async -> kept as 3-level (Dev, AI & Data Tools -> Python -> Async)
+    # 5 items in Python/Async -> kept as 3-level (Build & Create -> Python -> Async)
     items = [
         normalize.BookmarkItem(
             url=f"https://github.com/u/async-{i}",
@@ -182,7 +185,7 @@ def test_category_and_3_level_tree_merging():
         )
         for i in range(2)
     ]
-    # 1 item in Anime/Tiny -> merged up into Anime, Manga & Novels root ()
+    # 1 item in Anime/Tiny -> merged up into Media & Entertainment root ()
     items.append(
         normalize.BookmarkItem(
             url="https://mangadex.org/title/1",
@@ -197,12 +200,12 @@ def test_category_and_3_level_tree_merging():
     taxonomy.assign_categories(items)
     tree = taxonomy.build_tree(items)
 
-    dev_tree = tree["Dev, AI & Data Tools"]
+    dev_tree = tree["Build & Create"]
     assert ("Python", "Async") in dev_tree and len(dev_tree[("Python", "Async")]) == 5
     assert ("Python",) in dev_tree and len(dev_tree[("Python",)]) == 2
     assert ("Python", "Small") not in dev_tree
 
-    anime_tree = tree["Anime, Manga & Novels"]
+    anime_tree = tree["Media & Entertainment"]
     assert () in anime_tree and len(anime_tree[()]) == 1
     assert ("Anime", "Tiny") not in anime_tree
 
@@ -217,7 +220,53 @@ def test_word_boundary_no_false_ai_match():
         bucket="BOOKMARK",
     )
     taxonomy.assign_categories([it])
-    assert it.category == "Lifestyle & Reference"
+    assert it.category == "Personal Life"
+
+
+def test_custom_categories_persist_and_validate(monkeypatch):
+    settings_path = config.path_guard(config.OUTPUT_DIR / "test-categories.json")
+    settings_path.unlink(missing_ok=True)
+    monkeypatch.setattr(config, "CATEGORY_SETTINGS", settings_path)
+    try:
+        assert config.get_categories() == (
+            "Learn & Research",
+            "Build & Create",
+            "Tools & Productivity",
+            "Read & Reference",
+            "Media & Entertainment",
+            "Communities & Communication",
+            "Personal Life",
+        )
+        custom = list(config.DEFAULT_CATEGORY_RECORDS) + [
+            ("custom-home-projects", "Home Projects")
+        ]
+        saved = config.save_category_records(
+            [{"id": category_id, "name": name} for category_id, name in custom]
+        )
+        assert config.get_category_records() == saved
+        assert config.get_categories()[-1] == "Home Projects"
+        with pytest.raises(ValueError, match="duplicate category"):
+            config.save_category_records(
+                [{"id": category_id, "name": name} for category_id, name in custom]
+                + [{"id": "another-id", "name": "home projects"}]
+            )
+        renamed = [
+            {"id": category_id, "name": "Shows & Fiction" if category_id == "media-entertainment" else name}
+            for category_id, name in saved
+        ]
+        config.save_category_records(renamed)
+        item = normalize.BookmarkItem(
+            url="https://mangadex.org/title/1",
+            original_url="",
+            title="Manga",
+            date_added="0",
+            original_folder="",
+            bucket="BOOKMARK",
+        )
+        taxonomy.assign_categories([item])
+        assert item.category == "Shows & Fiction"
+    finally:
+        settings_path.unlink(missing_ok=True)
 
 
 # --------------------------------------------------------------------------- export & obsidian
@@ -231,9 +280,9 @@ def test_export_uses_wayback_and_3_levels():
         date_added="13300000000000000",
         original_folder="Dev/Python/Async",
         bucket="BOOKMARK",
-        category="Dev, AI & Data Tools",
+        category="Build & Create",
     )
-    tree = {"Dev, AI & Data Tools": {("Python", "Async"): [it]}}
+    tree = {"Build & Create": {("Python", "Async"): [it]}}
     html = bookmarks_export.render(tree, {"MANUAL_REVIEW": [], "Dead_Unarchived": []})
     assert "PERSONAL_TOOLBAR_FOLDER" not in html
     assert "https://web.archive.org/web/20230101000000/https://dead.example.com/doc" in html
@@ -269,7 +318,7 @@ def test_report_columns_and_overrides():
         date_added="0",
         original_folder="F",
         bucket="MANUAL_REVIEW",
-        category="Lifestyle & Reference",
+        category="Personal Life",
         tags=["t"],
     )
     report.write_report([it])
@@ -277,12 +326,12 @@ def test_report_columns_and_overrides():
     assert "original_folder" in text and "bucket" in text
 
     # Simulate user editing bucket & category in CSV (properly quoted for comma).
-    edited = text.replace("MANUAL_REVIEW", "BOOKMARK").replace("Lifestyle & Reference", '"Dev, AI & Data Tools"')
+    edited = text.replace("MANUAL_REVIEW", "BOOKMARK").replace("Personal Life", '"Build & Create"')
     config.CLASSIFICATION_REPORT.write_text(edited, encoding="utf-8")
     count = report.apply_report_overrides([it])
     assert count == 1
     assert it.bucket == "BOOKMARK"
-    assert it.category == "Dev, AI & Data Tools"
+    assert it.category == "Build & Create"
 
 
 def test_report_rejects_invalid_review_values():
@@ -320,7 +369,7 @@ def test_review_uses_pill_controls_instead_of_dropdowns():
     assert 'id="filter" class="pill-group compact"' in review._PAGE
     assert 'id="bulk" class="pill-group compact"' in review._PAGE
     assert 'pills("bucket",BUCKETS,r.bucket,"compact")' in review._PAGE
-    assert 'pills("category",["",...CATEGORIES],r.category,"category-pills")' in review._PAGE
+    assert 'pills("category",["",...categories],r.category,"category-pills")' in review._PAGE
     assert 'data-field="${esc(field)}"' in review._PAGE
     assert '<select data-field="category">' not in review._PAGE
     assert '<select data-field="bucket">' not in review._PAGE
@@ -347,7 +396,7 @@ def test_review_preserves_noneditable_csv_columns():
         "http_status": "200",
         "flags": "Tampered",
         "bucket": "BOOKMARK",
-        "category": "Web Utilities & Services",
+        "category": "Tools & Productivity",
         "tags": "new-tag",
         "title": "New title",
     }
@@ -361,7 +410,7 @@ def test_review_preserves_noneditable_csv_columns():
     assert result["http_status"] == "403"
     assert result["flags"] == "Blocked"
     assert result["bucket"] == "BOOKMARK"
-    assert result["category"] == "Web Utilities & Services"
+    assert result["category"] == "Tools & Productivity"
     assert result["tags"] == "new-tag"
     assert result["title"] == "New title"
 
@@ -413,6 +462,81 @@ def test_review_rejects_non_string_url():
     assert errors == ["Every review row must contain a string URL."]
 
 
+def test_category_removal_requires_reassignment(monkeypatch):
+    settings_path = config.path_guard(config.OUTPUT_DIR / "test-category-settings.json")
+    report_path = config.path_guard(config.OUTPUT_DIR / "test-category-report.csv")
+    settings_path.unlink(missing_ok=True)
+    report_path.unlink(missing_ok=True)
+    monkeypatch.setattr(config, "CATEGORY_SETTINGS", settings_path)
+    monkeypatch.setattr(report, "CLASSIFICATION_REPORT", report_path)
+    try:
+        config.save_category_records([
+            {"id": category_id, "name": name}
+            for category_id, name in config.DEFAULT_CATEGORY_RECORDS
+        ])
+        item = normalize.BookmarkItem(
+            url="https://review.example.com/category",
+            original_url="https://review.example.com/category",
+            title="Category test",
+            date_added="0",
+            original_folder="Review",
+            bucket="BOOKMARK",
+            category="Learn & Research",
+        )
+        report.write_report([item])
+        revision = config.categories_revision()
+        proposed = [
+            {"id": category_id, "name": name}
+            for category_id, name in config.DEFAULT_CATEGORY_RECORDS
+            if name != "Learn & Research"
+        ]
+        saved, errors = review.save_categories(proposed, revision, report_path)
+        assert not saved
+        assert "Learn & Research" in errors[0]
+        assert "Reassign" in errors[0]
+
+        item.category = "Build & Create"
+        report.write_report([item])
+        saved, errors = review.save_categories(proposed, revision, report_path)
+        assert not errors
+        assert all(name != "Learn & Research" for _, name in saved)
+    finally:
+        settings_path.unlink(missing_ok=True)
+        report_path.unlink(missing_ok=True)
+
+
+def test_category_api_persists_user_additions(monkeypatch):
+    settings_path = config.path_guard(config.OUTPUT_DIR / "test-category-api.json")
+    settings_path.unlink(missing_ok=True)
+    monkeypatch.setattr(config, "CATEGORY_SETTINGS", settings_path)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), review._ReviewHandler)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_port}/api/categories"
+    try:
+        with urlopen(url) as response:
+            initial = json.load(response)
+        assert [row["name"] for row in initial["categories"]] == list(config.DEFAULT_CATEGORIES)
+
+        updated = initial["categories"] + [{"id": "custom-home-projects", "name": "Home Projects"}]
+        request = Request(
+            url,
+            data=json.dumps({"revision": initial["revision"], "categories": updated}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urlopen(request) as response:
+            saved = json.load(response)
+        assert saved["saved"]
+        assert saved["categories"][-1]["name"] == "Home Projects"
+        assert config.get_categories()[-1] == "Home Projects"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+        settings_path.unlink(missing_ok=True)
+
+
 def test_relative_wayback_image_resolution():
     snapshot = "https://web.archive.org/web/20230501120000/https://blog.example.com/post/page"
     assert obsidian._resolve_article_image_url(snapshot, "../images/a.png") == (
@@ -435,7 +559,7 @@ def test_review_revision_conflict_preserves_current_save():
     submitted = {
         "url": item.original_url,
         "bucket": "BOOKMARK",
-        "category": "Web Utilities & Services",
+        "category": "Tools & Productivity",
         "tags": "",
         "title": "Saved title",
     }
@@ -464,7 +588,7 @@ def test_review_consecutive_saves_require_new_revision():
     first = {
         "url": item.original_url,
         "bucket": "BOOKMARK",
-        "category": "Web Utilities & Services",
+        "category": "Tools & Productivity",
         "tags": "",
         "title": "First title",
     }
@@ -493,7 +617,7 @@ def test_review_concurrent_saves_allow_only_one():
         row = {
             "url": item.original_url,
             "bucket": "BOOKMARK",
-            "category": "Web Utilities & Services",
+            "category": "Tools & Productivity",
             "tags": "",
             "title": title,
         }
@@ -525,7 +649,7 @@ def test_review_direct_csv_edit_detected():
     row = {
         "url": item.original_url,
         "bucket": "BOOKMARK",
-        "category": "Web Utilities & Services",
+        "category": "Tools & Productivity",
         "tags": "",
         "title": "Browser edit",
     }

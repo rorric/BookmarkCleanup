@@ -13,7 +13,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
-from .config import CATEGORIES, CLASSIFICATION_REPORT, path_guard
+from . import config
+from .config import CLASSIFICATION_REPORT, path_guard
 from .report import COLUMNS, VALID_BUCKETS
 
 MAX_REQUEST_BYTES = 10 * 1024 * 1024
@@ -92,6 +93,7 @@ def save_report(
 
         edits_by_url = {row["url"]: row for row in submitted_rows}
         updated_rows: list[dict[str, str]] = []
+        categories = config.get_categories()
         for original in current_rows:
             url = original["url"]
             edit = edits_by_url[url]
@@ -101,9 +103,9 @@ def save_report(
             row_errors: list[str] = []
             if bucket not in VALID_BUCKETS:
                 row_errors.append(f"{url}: invalid bucket {bucket!r}")
-            if category and category not in CATEGORIES:
+            if category and category not in categories:
                 row_errors.append(f"{url}: invalid category {category!r}")
-            if bucket in {"BOOKMARK", "ARTICLE"} and category not in CATEGORIES:
+            if bucket in {"BOOKMARK", "ARTICLE"} and category not in categories:
                 row_errors.append(f"{url}: choose a category for {bucket}")
             if not title:
                 row_errors.append(f"{url}: title cannot be empty")
@@ -134,6 +136,43 @@ def save_report(
         return len(updated_rows), []
 
 
+def save_categories(
+    submitted_categories: object,
+    revision: str,
+    report_path: Path = CLASSIFICATION_REPORT,
+) -> tuple[tuple[tuple[str, str], ...], list[str]]:
+    """Persist category names unless the settings changed or saved rows would become invalid."""
+    with _SAVE_LOCK:
+        try:
+            if revision != config.categories_revision():
+                return (), ["Category settings changed in another tab; reload before saving."]
+            categories = config.validate_category_records(submitted_categories)
+            current_rows = read_report(report_path)
+        except (OSError, ValueError) as exc:
+            return (), [str(exc)]
+
+        proposed = {name for _, name in categories}
+        in_use = {
+            row.get("category", "").strip()
+            for row in current_rows
+            if row.get("category", "").strip()
+        }
+        invalidated = sorted(in_use - proposed)
+        if invalidated:
+            return (), [
+                "Reassign saved bookmarks before removing or renaming these categories: "
+                + ", ".join(invalidated)
+            ]
+
+        try:
+            config.save_category_records(
+                [{"id": category_id, "name": name} for category_id, name in categories]
+            )
+        except (OSError, ValueError) as exc:
+            return (), [str(exc)]
+        return categories, []
+
+
 _PAGE = r"""<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -149,6 +188,9 @@ button{cursor:pointer}button.primary{background:#2563eb}#status{min-height:1.5em
 .pill-group button[aria-pressed="true"]{background:#2563eb;border-color:#93c5fd;color:white}
 .pill-group.compact button{font-size:12px;padding:4px 8px}
 .category-pills{max-width:270px}.category-pills button{max-width:260px}
+#category-manager{padding:10px 12px;background:#1f2937;border-bottom:1px solid #4b5563}
+#category-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:6px;margin:10px 0}
+.category-entry{display:flex;gap:6px}.category-entry input{flex:1;min-width:0}
 table{width:100%;border-collapse:collapse}th{position:sticky;top:100px;background:#374151}
 th,td{padding:8px;border-bottom:1px solid #374151;text-align:left;vertical-align:top}
 td.title input{width:190px}td.tags input{width:150px}td.url{max-width:320px;overflow-wrap:anywhere}
@@ -163,12 +205,18 @@ tr[tabindex]{outline:none}tr[tabindex]:focus{outline:3px solid #60a5fa;outline-o
 <div id="bulk" class="pill-group compact" aria-label="Bulk classification"></div>
 <button id="apply">Apply to checked</button><button id="save" class="primary">Save all changes</button>
 </div><div id="status"></div></header>
+<details id="category-manager"><summary>Manage categories</summary>
+<p>Add, rename, or remove categories. Reassign saved bookmarks before removing a category in use.</p>
+<div id="category-list"></div>
+<div class="controls"><input id="new-category" maxlength="100" placeholder="New category name">
+<button id="add-category">Add category</button><button id="save-categories">Save categories</button></div>
+</details>
 <table><thead><tr><th><input id="all" type="checkbox" title="Select visible rows"></th>
 <th>Title</th><th>Bucket</th><th>Category</th><th>Tags</th><th>URL</th>
 <th>Flags / Status</th><th>Original folder</th></tr></thead><tbody id="rows"></tbody></table>
 <script>
 const BUCKETS=["BOOKMARK","ARTICLE","MANUAL_REVIEW","Dead_Unarchived"];
-const CATEGORIES=["Academic & Research","Anime, Manga & Novels","Dev, AI & Data Tools","Web Utilities & Services","Lifestyle & Reference"];
+let categories=[];let categoryDraft=[];let categoryRevision=null;
 let rows=[];let revision=null;let activeUrl=null;const selected=new Set();
 const esc=value=>String(value??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const pills=(field,values,current,extra="")=>`<div class="pill-group ${extra}" role="group" aria-label="${esc(field)}">${values.map(v=>{
@@ -176,6 +224,12 @@ const pills=(field,values,current,extra="")=>`<div class="pill-group ${extra}" r
  return `<button type="button" data-field="${esc(field)}" data-value="${esc(v)}" aria-pressed="${v===current?"true":"false"}">${esc(label)}</button>`;
  }).join("")}</div>`;
 function safeHref(value){try{const u=new URL(value);return ["http:","https:"].includes(u.protocol)?u.href:""}catch{return ""}}
+function renderCategories(){
+ document.querySelector("#category-list").innerHTML=categoryDraft.map((category,i)=>
+  `<div class="category-entry"><input data-category-index="${i}" value="${esc(category.name)}" maxlength="100">
+  <button data-remove-category="${i}" aria-label="Remove ${esc(category.name)}">Remove</button></div>`
+ ).join("");
+}
 function visibleRows(){
  const term=document.querySelector("#search").value.toLowerCase(),bucket=document.querySelector("#filter button[aria-pressed='true']")?.dataset.value||"";
  return [...rows].sort((a,b)=>Number(b.bucket==="MANUAL_REVIEW")-Number(a.bucket==="MANUAL_REVIEW")).filter(r=>{
@@ -204,7 +258,7 @@ function render(focusUrl){
    <td><input class="check" type="checkbox"${selected.has(r.url)?" checked":""}></td>
    <td class="title"><input data-field="title" value="${esc(r.title)}"></td>
    <td>${pills("bucket",BUCKETS,r.bucket,"compact")}</td>
-   <td>${pills("category",["",...CATEGORIES],r.category,"category-pills")}</td>
+   <td>${pills("category",["",...categories],r.category,"category-pills")}</td>
    <td class="tags"><input data-field="tags" value="${esc(r.tags)}"></td>
    <td class="url">${url}</td><td>${esc(r.flags)}<br>Status ${esc(r.http_status)}</td>
    <td>${esc(r.original_folder)}</td></tr>`;
@@ -214,7 +268,11 @@ function render(focusUrl){
  if(focusUrl!==undefined)focusActiveRow(focusUrl);
 }
 async function load(){
- try{const response=await fetch("/api/report");if(!response.ok)throw Error(await response.text());
+ try{
+  const categoryResponse=await fetch("/api/categories");if(!categoryResponse.ok)throw Error(await categoryResponse.text());
+  const categoryPayload=await categoryResponse.json();categoryDraft=categoryPayload.categories;
+  categories=categoryDraft.map(category=>category.name);categoryRevision=categoryPayload.revision;renderCategories();
+  const response=await fetch("/api/report");if(!response.ok)throw Error(await response.text());
   const payload=await response.json();rows=payload.rows;revision=payload.revision;render();document.querySelector("#status").textContent=`${rows.length} items loaded; manual review is shown first.`;
  }catch(error){document.querySelector("#status").textContent=`Unable to load report: ${error.message}`;}
 }
@@ -235,6 +293,30 @@ document.querySelector("#rows").addEventListener("change",event=>{
  const tr=event.target.closest("tr");if(!tr)return;
  if(event.target.classList.contains("check")){const url=rows[Number(tr.dataset.index)].url;event.target.checked?selected.add(url):selected.delete(url);return}
  const field=event.target.dataset.field;if(field)rows[Number(tr.dataset.index)][field]=event.target.value;
+});
+document.querySelector("#category-list").addEventListener("input",event=>{
+ const index=Number(event.target.dataset.categoryIndex);if(Number.isInteger(index))categoryDraft[index].name=event.target.value;
+});
+document.querySelector("#category-list").addEventListener("click",event=>{
+ const button=event.target.closest("[data-remove-category]");if(!button)return;
+ categoryDraft.splice(Number(button.dataset.removeCategory),1);renderCategories();
+});
+document.querySelector("#add-category").addEventListener("click",()=>{
+ const input=document.querySelector("#new-category"),name=input.value.trim(),status=document.querySelector("#status");
+ if(!name){status.textContent="Enter a category name first.";return}
+ if(categoryDraft.some(category=>category.name.toLowerCase()===name.toLowerCase())){status.textContent="That category already exists.";return}
+ categoryDraft.push({id:`custom-${crypto.randomUUID()}`,name});input.value="";renderCategories();status.textContent="Category added; save categories to apply it.";
+});
+document.querySelector("#save-categories").addEventListener("click",async()=>{
+ const status=document.querySelector("#status");status.textContent="Saving categories…";
+ try{
+  const response=await fetch("/api/categories",{method:"POST",headers:{"Content-Type":"application/json"},
+   body:JSON.stringify({revision:categoryRevision,categories:categoryDraft})});
+  const result=await response.json();
+  if(!response.ok){status.textContent=`Category save failed: ${(result.errors||[result.error||response.statusText]).join("; ")}`;return}
+  categoryDraft=result.categories;categories=categoryDraft.map(category=>category.name);categoryRevision=result.revision;
+  renderCategories();render();status.textContent=`Saved ${categories.length} categories.`;
+ }catch(error){status.textContent=`Category save failed: ${error.message}`;}
 });
 document.querySelector("#search").addEventListener("input",render);
 document.querySelector("#filter").addEventListener("click",event=>{
@@ -304,6 +386,17 @@ class _ReviewHandler(BaseHTTPRequestHandler):
                 self._json(200, {"revision": revision, "rows": rows})
             except (OSError, ValueError) as exc:
                 self._json(500, {"error": str(exc)})
+        elif urlparse(self.path).path == "/api/categories":
+            try:
+                self._json(200, {
+                    "categories": [
+                        {"id": category_id, "name": name}
+                        for category_id, name in config.get_category_records()
+                    ],
+                    "revision": config.categories_revision(),
+                })
+            except (OSError, ValueError) as exc:
+                self._json(500, {"error": str(exc)})
         elif urlparse(self.path).path == "/":
             body = _PAGE.encode("utf-8")
             self.send_response(200)
@@ -325,7 +418,8 @@ class _ReviewHandler(BaseHTTPRequestHandler):
         if not self._local_request():
             self.send_error(403)
             return
-        if urlparse(self.path).path != "/api/report":
+        endpoint = urlparse(self.path).path
+        if endpoint not in {"/api/report", "/api/categories"}:
             self.send_error(404)
             return
         if self.headers.get_content_type() != "application/json":
@@ -339,6 +433,24 @@ class _ReviewHandler(BaseHTTPRequestHandler):
             if not isinstance(payload, dict):
                 raise ValueError("expected a review payload object")
             revision = payload.get("revision")
+            if endpoint == "/api/categories":
+                categories = payload.get("categories")
+                if not isinstance(revision, str) or not revision:
+                    raise ValueError("A category revision is required; reload the page.")
+                saved_categories, errors = save_categories(categories, revision)
+                if errors:
+                    conflict = "changed in another tab" in errors[0]
+                    self._json(409 if conflict else 400, {"saved": False, "errors": errors})
+                    return
+                self._json(200, {
+                    "saved": True,
+                    "categories": [
+                        {"id": category_id, "name": name}
+                        for category_id, name in saved_categories
+                    ],
+                    "revision": config.categories_revision(),
+                })
+                return
             rows = payload.get("rows")
             if not isinstance(revision, str) or not revision:
                 raise ValueError("A report revision is required; reload the report.")

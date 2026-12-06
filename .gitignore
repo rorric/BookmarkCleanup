@@ -9,3 +9,4 @@ dist/
 output/*
 !output/.gitkeep
 input/Bookmarks_*.json
+settings/categories.json
