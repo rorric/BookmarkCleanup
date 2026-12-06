@@ -42,6 +42,14 @@ Manual-review items appear first. Use the bucket and category menus, search/filt
 rows for bulk classification, and save edits to the CSV. Only `bucket`, `category`, `tags`,
 and `title` are editable; source URL, status, flags, and folder metadata are preserved.
 
+The review page's **Manage categories** section lets you rename, add, or remove categories.
+The seven defaults are Learn & Research, Build & Create, Tools & Productivity, Read & Reference,
+Media & Entertainment, Communities & Communication, and Personal Life. Settings persist in
+`settings/categories.json` (ignored by Git). Reassign saved bookmarks before removing or renaming
+a category they use; to rename an in-use category, add the new name first, reassign the bookmarks,
+then remove the old name. New categories can be assigned manually; automated classification still
+uses the built-in deterministic hints. AI-assisted classification is not included yet.
+
 **Pass 2 — generate final outputs after you approve:**
 
 ```bash

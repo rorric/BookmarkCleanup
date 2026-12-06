@@ -108,6 +108,11 @@ async def run(
         return await _run_approve()
 
     ensure_dirs()
+    try:
+        config.get_categories()
+    except ValueError as exc:
+        _log(f"Invalid category settings: {exc}")
+        return 2
 
     # ---- Phase 1.1: detect + select + confirm + copy profile
     profiles = profile_detect.detect_profiles(edge_data_dir)

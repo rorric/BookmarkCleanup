@@ -6,7 +6,9 @@ project (the live Edge profile) are allowed but never written back.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import re
 import tempfile
 from pathlib import Path
 
@@ -32,6 +34,7 @@ BOOKMARKS_WORK = INPUT_DIR / "Bookmarks_work.json"
 
 CLASSIFICATION_REPORT = OUTPUT_DIR / "classification_report.csv"
 BOOKMARKS_CLEAN_HTML = OUTPUT_DIR / "bookmarks_clean.html"
+CATEGORY_SETTINGS = PROJECT_ROOT / "settings" / "categories.json"
 
 
 def path_guard(path: Path | str) -> Path:
@@ -65,6 +68,85 @@ def atomic_write_text(path: Path, text: str, encoding: str = "utf-8") -> None:
         except OSError:
             pass
         raise
+
+
+DEFAULT_CATEGORY_RECORDS = (
+    ("learn-research", "Learn & Research"),
+    ("build-create", "Build & Create"),
+    ("tools-productivity", "Tools & Productivity"),
+    ("read-reference", "Read & Reference"),
+    ("media-entertainment", "Media & Entertainment"),
+    ("communities-communication", "Communities & Communication"),
+    ("personal-life", "Personal Life"),
+)
+DEFAULT_CATEGORIES = tuple(name for _, name in DEFAULT_CATEGORY_RECORDS)
+
+
+def validate_category_records(records: object) -> tuple[tuple[str, str], ...]:
+    if not isinstance(records, list) or not records:
+        raise ValueError("categories must be a non-empty list")
+    cleaned: list[tuple[str, str]] = []
+    seen_ids: set[str] = set()
+    seen_names: set[str] = set()
+    for record in records:
+        if not isinstance(record, dict):
+            raise ValueError("each category must include an id and name")
+        category_id = record.get("id")
+        name = record.get("name")
+        if not isinstance(category_id, str) or not re.fullmatch(r"[a-z0-9-]{1,80}", category_id):
+            raise ValueError("category ids must contain only lowercase letters, numbers, and hyphens")
+        if not isinstance(name, str):
+            raise ValueError("category names must be strings")
+        name = name.strip()
+        if not name or len(name) > 100 or any(ord(char) < 32 for char in name):
+            raise ValueError("category names must be 1-100 printable characters")
+        name_key = name.casefold()
+        if category_id in seen_ids:
+            raise ValueError(f"duplicate category id: {category_id!r}")
+        if name_key in seen_names:
+            raise ValueError(f"duplicate category name: {name!r}")
+        seen_ids.add(category_id)
+        seen_names.add(name_key)
+        cleaned.append((category_id, name))
+    return tuple(cleaned)
+
+
+def get_category_records() -> tuple[tuple[str, str], ...]:
+    path = path_guard(CATEGORY_SETTINGS)
+    if not path.exists():
+        return DEFAULT_CATEGORY_RECORDS
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as exc:
+        raise ValueError(f"cannot read category settings {path}: {exc}") from exc
+    return validate_category_records(data)
+
+
+def get_categories() -> tuple[str, ...]:
+    return tuple(name for _, name in get_category_records())
+
+
+def categories_revision() -> str:
+    path = path_guard(CATEGORY_SETTINGS)
+    if path.exists():
+        content = path.read_bytes()
+    else:
+        content = json.dumps(
+            [{"id": category_id, "name": name} for category_id, name in DEFAULT_CATEGORY_RECORDS],
+            ensure_ascii=False,
+        ).encode("utf-8")
+    return hashlib.sha256(content).hexdigest()
+
+
+def save_category_records(records: object) -> tuple[tuple[str, str], ...]:
+    validated = validate_category_records(records)
+    payload = json.dumps(
+        [{"id": category_id, "name": name} for category_id, name in validated],
+        ensure_ascii=False,
+        indent=2,
+    ) + "\n"
+    atomic_write_text(CATEGORY_SETTINGS, payload)
+    return validated
 
 
 def ensure_dirs() -> None:
@@ -192,69 +274,79 @@ BOOK_SIGNATURES = {
     "docusaurus": ("theme-doc-sidebar", "menu__list", "docMainContainer"),
 }
 
-# The five functional top-level categories.
-CATEGORIES = (
-    "Academic & Research",
-    "Anime, Manga & Novels",
-    "Dev, AI & Data Tools",
-    "Web Utilities & Services",
-    "Lifestyle & Reference",
-)
-
-# Domain-level hints mapping host suffixes/substrings to a category.
+# Domain-level hints mapping host suffixes/substrings to a default category.
 DOMAIN_CATEGORY_HINTS: dict[str, tuple[str, ...]] = {
-    "Academic & Research": (
+    "learn-research": (
         "arxiv.org", "scholar.google.", "doi.org", "sciencedirect.com",
         "springer.com", "ieee.org", "acm.org", "jstor.org", "pubmed.ncbi.nlm.nih.gov",
         "researchgate.net", "semanticscholar.org", "coursera.org", "edx.org",
         "mit.edu", "stanford.edu", "readthedocs.io", "bookdown.org",
     ),
-    "Anime, Manga & Novels": (
-        "myanimelist.net", "anilist.co", "mangadex.org", "novelupdates.com",
-        "syosetu.com", "kakuyomu.jp", "webtoons.com", "crunchyroll.com",
-        "anilist.", "kitsu.io", "anime-planet.com",
-    ),
-    "Dev, AI & Data Tools": (
+    "build-create": (
         "github.com", "gitlab.com", "bitbucket.org", "huggingface.co",
-        "stackoverflow.com", "pypi.org", "npmjs.com", "kaggle.com",
+        "pypi.org", "npmjs.com", "kaggle.com",
         "openai.com", "anthropic.com", "colab.research.google.com",
         "jupyter.org", "docker.com", "kubernetes.io", "mozilla.org",
+        "figma.com",
     ),
-    "Web Utilities & Services": (
-        "archive.org", "virustotal.com", "regex101.com", "canva.com",
-        "figma.com", "notion.so", "excalidraw.com", "draw.io", "diagrams.net",
-        "ilovepdf.com", "smallpdf.com", "remove.bg", "tinypng.com",
+    "tools-productivity": (
+        "virustotal.com", "regex101.com", "canva.com",
+        "notion.so", "excalidraw.com", "draw.io", "diagrams.net", "ilovepdf.com",
+        "smallpdf.com", "remove.bg", "tinypng.com",
     ),
-    "Lifestyle & Reference": (
-        "wikipedia.org", "wikihow.com", "reddit.com", "youtube.com",
-        "imdb.com", "goodreads.com", "amazon.", "booking.com",
+    "read-reference": (
+        "wikipedia.org", "wikihow.com", "britannica.com", "dictionary.com",
+        "merriam-webster.com", "archive.org",
+    ),
+    "media-entertainment": (
+        "myanimelist.net", "anilist.co", "mangadex.org", "novelupdates.com",
+        "syosetu.com", "kakuyomu.jp", "webtoons.com", "crunchyroll.com",
+        "anilist.", "kitsu.io", "anime-planet.com", "youtube.com", "imdb.com",
+        "goodreads.com",
+    ),
+    "communities-communication": (
+        "reddit.com", "discord.com", "discord.gg", "stackoverflow.com",
+        "stackexchange.com", "lemmy.world",
+    ),
+    "personal-life": (
+        "amazon.", "booking.com", "tripadvisor.com", "healthline.com",
     ),
 }
 
 # Keyword hints mapping original-folder / title / tag tokens to a category (word-boundary matched).
 CATEGORY_KEYWORDS = {
-    "Academic & Research": (
+    "learn-research": (
         "research", "paper", "journal", "thesis", "study", "course", "lecture",
-        "book", "manual", "docs", "documentation", "edu", "science", "academic",
-        "university", "textbook",
+        "manual", "docs", "documentation", "education", "science", "academic",
+        "university", "textbook", "tutorial", "learning",
     ),
-    "Anime, Manga & Novels": (
-        "anime", "manga", "novel", "light novel", "webtoon", "manhwa", "manhua",
-        "doujin", "chapter", "episode", "otaku", "vtuber",
-    ),
-    "Dev, AI & Data Tools": (
+    "build-create": (
         "dev", "code", "coding", "github", "gitlab", "ai", "ml", "llm", "data",
-        "api", "python", "javascript", "typescript", "rust", "stack", "notebook",
-        "model", "dataset", "programming", "software", "cli", "docker",
+        "api", "python", "javascript", "typescript", "rust", "notebook", "model",
+        "dataset", "programming", "software", "cli", "docker", "design",
+        "creative", "illustration", "project",
     ),
-    "Web Utilities & Services": (
+    "tools-productivity": (
         "utility", "utilities", "converter", "generator", "service", "dashboard",
         "calc", "calculator", "editor", "compress", "pdf", "formatter", "viewer",
+        "productivity", "task", "calendar", "workflow", "automation",
     ),
-    "Lifestyle & Reference": (
-        "life", "lifestyle", "recipe", "travel", "health", "fitness", "news",
-        "blog", "reference", "wiki", "dict", "dictionary", "shop", "finance",
-        "music", "gaming", "game",
+    "read-reference": (
+        "article", "blog", "news", "reference", "wiki", "dictionary",
+        "encyclopedia", "lookup", "reading", "essay", "magazine", "guide",
+    ),
+    "media-entertainment": (
+        "anime", "manga", "novel", "light novel", "webtoon", "manhwa", "manhua",
+        "doujin", "chapter", "episode", "otaku", "vtuber", "movie", "film",
+        "streaming", "video", "music", "gaming", "game",
+    ),
+    "communities-communication": (
+        "community", "forum", "discussion", "social", "reddit", "discord",
+        "chat", "q&a", "group", "message board",
+    ),
+    "personal-life": (
+        "life", "lifestyle", "recipe", "travel", "health", "fitness", "home",
+        "finance", "shop", "shopping", "booking", "family", "personal",
     ),
 }
 
