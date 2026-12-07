@@ -41,6 +41,7 @@ _FIXTURE = {
             "children": [
                 {"type": "url", "name": "Example Guide", "url": "https://example.com/guide", "date_added": "13300000000000001"},
                 {"type": "url", "name": "Pinned Dup", "url": "https://pinned.example.com/?utm_source=x", "date_added": "13300000000000002"},
+                {"type": "url", "name": "Long Article", "url": "https://article.example.com/p/1", "date_added": "13300000000000005"},
                 {"type": "folder", "name": "Dev", "children": [
                     {"type": "url", "name": "Gone", "url": "https://gone.example.com/missing", "date_added": "13300000000000003"},
                 ]},
@@ -73,11 +74,14 @@ def _fail(reason: str) -> int:
 
 
 async def _fake_check_all(urls, progress_cb=None):
+    # 200 OK for URLs that should be triaged; 404 for the deliberate dead link.
+    _LIVE_HOSTS = ("example.com", "article.example.com", "tool.example.io")
     results = {}
     for i, u in enumerate(urls):
+        is_live = any(h in u for h in _LIVE_HOSTS) and "gone.example.com" not in u
         results[u] = liveness.LivenessResult(
             url=u,
-            status=200 if i == 0 else 404,
+            status=200 if is_live else 404,
             final_url=u,
             redirect_chain=[],
             content_type="text/html",
@@ -88,6 +92,18 @@ async def _fake_check_all(urls, progress_cb=None):
 
 
 async def _fake_load_html(session, url):
+    if "article.example.com/p/1" in url:
+        return (
+            "<html><head><link rel='next' href='/p/2'></head><body><article>"
+            + ("paginated article body text " * 60)
+            + "</article></body></html>"
+        )
+    if "article.example.com/p/2" in url:
+        return (
+            "<html><body><article>"
+            + ("second page article body text " * 60)
+            + "</article></body></html>"
+        )
     if "example.com" in url:
         return (
             "<html><body><h1>Guide</h1><p>"
@@ -209,6 +225,13 @@ def run_self_test() -> int:
         if "pinned" in row["url"]:
             return _fail("Favorites bar URL leaked into report")
 
+    # Task 5.3: Stitched article must have a non-empty pages column in the CSV.
+    stitched_rows = [r for r in rows if "article.example.com/p/1" in r.get("url", "")]
+    if not stitched_rows:
+        return _fail("stitched article item not found in classification_report.csv")
+    if not stitched_rows[0].get("pages", "").strip():
+        return _fail("stitched article has empty pages column in CSV (fix not applied)")
+
     # ---- pass 2 (approve from CSV only)
     rc = asyncio.run(orchestrator.run(True, None, config.default_edge_data_dir(), True, auto_yes=True))
     if rc != 0:
@@ -226,6 +249,18 @@ def run_self_test() -> int:
     notes = list(obsidian_dir.glob("*.md"))
     if article_rows and not notes:
         return _fail(f"{len(article_rows)} ARTICLE rows but no .md notes written")
+
+    # Task 5.4: Stitched article note must contain '---' (evidence of multi-page concat).
+    stitched_notes = [n for n in notes if "long-article" in n.name or "paginated" in n.name]
+    # Find by checking for the stitched flag in notes
+    stitched_note_text = None
+    for note in notes:
+        text = note.read_text(encoding="utf-8")
+        if "article.example.com" in text or "\n\n---\n\n" in text:
+            stitched_note_text = text
+            break
+    if stitched_rows and stitched_note_text is not None and "\n\n---\n\n" not in stitched_note_text:
+        return _fail("stitched article note does not contain '---' separator (pagination not concatenated)")
 
     print("SELF-TEST OK")
     return 0
