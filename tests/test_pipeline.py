@@ -13,6 +13,7 @@ import pytest
 from bookmark_cleanup import (
     bookmarks_export,
     classify,
+    cli,
     config,
     liveness,
     normalize,
@@ -308,6 +309,141 @@ def test_profile_detect_and_select():
     assert len(profiles) == 1
     chosen = profile_detect.select_profile(profiles)
     assert chosen.folder == "Default"
+
+
+def test_profile_preview_uses_importable_roots_and_recent_additions(tmp_path):
+    profile_dir = tmp_path / "User Data" / "Profile 1"
+    profile_dir.mkdir(parents=True)
+    (profile_dir / "Preferences").write_text(
+        json.dumps({"profile": {"name": "Preview profile"}}), encoding="utf-8"
+    )
+    base_date = 13253760000000000
+    bookmarks = {
+        "roots": {
+            "bookmark_bar": {
+                "type": "folder",
+                "children": [{
+                    "type": "url", "name": "Favorites bar only",
+                    "url": "https://example.com/bar", "date_added": str(base_date + 100),
+                }],
+            },
+            "other": {
+                "type": "folder",
+                "children": [
+                    {
+                        "type": "url", "name": f"Bookmark {i}",
+                        "url": f"https://example.com/{i}", "date_added": str(base_date + i),
+                    }
+                    for i in range(12)
+                ],
+            },
+            "synced": {
+                "type": "folder",
+                "children": [{
+                    "type": "url", "name": "Synced bookmark",
+                    "url": "https://example.com/synced", "date_added": str(base_date + 12),
+                }],
+            },
+        }
+    }
+    (profile_dir / "Bookmarks").write_text(json.dumps(bookmarks), encoding="utf-8")
+
+    profile = profile_detect.detect_profiles(profile_dir.parent)[0]
+    preview = profile_detect.profile_preview(profile_dir.parent, profile)
+
+    assert profile.bookmark_count == preview["bookmark_count"] == 13
+    assert len(preview["recent_bookmarks"]) == 8
+    assert preview["recent_bookmarks"][0]["title"] == "Synced bookmark"
+    assert preview["recent_bookmarks"][-1]["title"] == "Bookmark 5"
+    assert all("bar" not in item["url"] for item in preview["recent_bookmarks"])
+
+
+def test_profile_picker_api_returns_profiles_and_preview(tmp_path, monkeypatch):
+    profile_dir = tmp_path / "User Data" / "Default"
+    profile_dir.mkdir(parents=True)
+    (profile_dir / "Preferences").write_text("{}", encoding="utf-8")
+    (profile_dir / "Bookmarks").write_text(json.dumps({
+        "roots": {
+            "other": {
+                "type": "folder",
+                "children": [{
+                    "type": "url", "name": "Recent",
+                    "url": "https://example.com/recent", "date_added": "13253760000000000",
+                }],
+            },
+            "synced": {"type": "folder", "children": []},
+            "bookmark_bar": {
+                "type": "folder",
+                "children": [{
+                    "type": "url", "name": "Do not preview",
+                    "url": "https://example.com/bar", "date_added": "13253760000000001",
+                }],
+            },
+        }
+    }), encoding="utf-8")
+    report_path = config.path_guard(config.OUTPUT_DIR / "test-profile-picker-run-report.csv")
+    report_path.unlink(missing_ok=True)
+    monkeypatch.setattr(config, "CLASSIFICATION_REPORT", report_path)
+    selected_profiles = []
+    audit_started = threading.Event()
+
+    def run_selected_profile(folder):
+        selected_profiles.append(folder)
+        audit_started.set()
+        return 0
+
+    handler = review._profile_review_handler(profile_dir.parent, run_selected_profile)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    base_url = f"http://127.0.0.1:{server.server_port}"
+    try:
+        with urlopen(base_url) as response:
+            page = response.read().decode("utf-8")
+        with urlopen(f"{base_url}/api/profiles") as response:
+            profiles = json.load(response)["profiles"]
+        with urlopen(f"{base_url}/api/profile-preview?folder=Default") as response:
+            preview = json.load(response)
+        request = Request(
+            f"{base_url}/api/profile-run",
+            data=json.dumps({"profile": "Default"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urlopen(request) as response:
+            started = json.load(response)
+        assert started["started"]
+        assert audit_started.wait(timeout=5)
+
+        assert "Select an Edge profile" in page
+        assert "aria-pressed" in page
+        assert profiles[0]["folder"] == "Default"
+        assert preview["bookmark_count"] == 1
+        assert preview["recent_bookmarks"][0]["title"] == "Recent"
+        assert selected_profiles == ["Default"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+        report_path.unlink(missing_ok=True)
+
+
+def test_review_without_report_opens_profile_picker(monkeypatch, tmp_path):
+    report_path = config.path_guard(config.OUTPUT_DIR / "test-profile-picker-report.csv")
+    report_path.unlink(missing_ok=True)
+    monkeypatch.setattr(config, "CLASSIFICATION_REPORT", report_path)
+    started = {}
+    monkeypatch.setattr(
+        review,
+        "start_profile_review_server",
+        lambda edge, run_profile: started.update(edge=edge, run_profile=run_profile),
+    )
+
+    result = cli.main(["--review", "--edge-data-dir", str(tmp_path)])
+
+    assert result == 0
+    assert started["edge"] == tmp_path
+    assert callable(started["run_profile"])
 
 
 def test_report_columns_and_overrides():

@@ -9,7 +9,9 @@ from __future__ import annotations
 import json
 import shutil
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .config import BOOKMARKS_BACKUP, BOOKMARKS_WORK, default_edge_data_dir, path_guard
@@ -54,20 +56,68 @@ def _read_json(path: Path) -> dict | None:
         return None
 
 
-def _count_bookmarks(bookmarks: dict) -> int:
-    """Count every URL node under all roots (bar + other + synced)."""
-    count = 0
+def _iter_bookmarks(bookmarks: dict) -> Iterator[dict]:
+    """Yield URL nodes from the roots processed by the import workflow."""
     roots = bookmarks.get("roots") or {}
-    stack: list[dict] = list(roots.values())
+    if not isinstance(roots, dict):
+        return
+    stack: list[dict] = [
+        root for name in ("other", "synced")
+        if isinstance((root := roots.get(name)), dict)
+    ]
     while stack:
         node = stack.pop()
         if not isinstance(node, dict):
             continue
-        if node.get("type") == "url":
-            count += 1
+        if node.get("type") == "url" and node.get("url"):
+            yield node
         for child in node.get("children", []) or []:
             stack.append(child)
-    return count
+
+
+def _count_bookmarks(bookmarks: dict) -> int:
+    """Count URL nodes in ``other`` and ``synced``; never inspect the Favorites bar."""
+    return sum(1 for _ in _iter_bookmarks(bookmarks))
+
+
+def profile_preview(
+    edge_data_dir: Path, profile: Profile, limit: int = 8
+) -> dict[str, object]:
+    """Return import-scope bookmark count and the most recently added bookmarks."""
+    path = edge_data_dir / profile.folder / "Bookmarks"
+    try:
+        with path.open("r", encoding="utf-8") as fh:
+            bookmarks = json.load(fh)
+    except (FileNotFoundError, json.JSONDecodeError, PermissionError, OSError) as exc:
+        raise ValueError(f"Could not read bookmarks for profile {profile.folder!r}: {exc}") from exc
+    if not isinstance(bookmarks, dict):
+        raise ValueError(f"Bookmarks file for profile {profile.folder!r} is not a JSON object")
+
+    dated: list[tuple[int, dict]] = []
+    count = 0
+    for node in _iter_bookmarks(bookmarks):
+        count += 1
+        try:
+            date_added = int(node.get("date_added", ""))
+        except (TypeError, ValueError):
+            continue
+        dated.append((date_added, node))
+
+    recent = []
+    for date_added, node in sorted(dated, key=lambda row: row[0], reverse=True)[:limit]:
+        try:
+            added = (
+                datetime(1601, 1, 1, tzinfo=timezone.utc)
+                + timedelta(microseconds=date_added)
+            ).isoformat(timespec="seconds")
+        except (OverflowError, ValueError):
+            added = ""
+        recent.append({
+            "title": str(node.get("name") or "(untitled bookmark)"),
+            "url": str(node["url"]),
+            "date_added": added,
+        })
+    return {"bookmark_count": count, "recent_bookmarks": recent}
 
 
 def _account_email(prefs: dict) -> str:

@@ -6,14 +6,16 @@ import hashlib
 import io
 import json
 import os
+import sys
 import threading
 import webbrowser
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from typing import Callable
+from urllib.parse import parse_qs, urlparse
 
-from . import config
+from . import config, profile_detect
 from .config import CLASSIFICATION_REPORT, path_guard
 from .report import COLUMNS, VALID_BUCKETS
 
@@ -398,21 +400,24 @@ class _ReviewHandler(BaseHTTPRequestHandler):
             except (OSError, ValueError) as exc:
                 self._json(500, {"error": str(exc)})
         elif urlparse(self.path).path == "/":
-            body = _PAGE.encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header(
-                "Content-Security-Policy",
-                "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-                "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-            )
-            self.end_headers()
-            self.wfile.write(body)
+            self._html(_PAGE)
         else:
             self.send_error(404)
+
+    def _html(self, page: str) -> None:
+        body = page.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+            "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        )
+        self.end_headers()
+        self.wfile.write(body)
 
     def do_POST(self) -> None:
         if not self._local_request():
@@ -481,6 +486,233 @@ def start_review_server(port: int = 8765) -> None:
     url = f"http://127.0.0.1:{server.server_port}/"
     print(f"BookmarkCleanup review: {url}")
     print("Press Ctrl+C to stop the local review server.")
+    webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+_PROFILE_PAGE = r"""<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Select Edge Profile - BookmarkCleanup</title>
+<style>
+body{margin:0;background:#111827;color:#e5e7eb;font:15px system-ui,sans-serif}
+header,main{max-width:900px;margin:auto;padding:20px}
+header{border-bottom:1px solid #4b5563}
+h1{font-size:22px;margin:0 0 8px}p{color:#cbd5e1}
+.pill-group{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0}
+button{padding:9px 14px;border:1px solid #6b7280;border-radius:999px;background:#111827;color:inherit;cursor:pointer}
+button[aria-pressed="true"],button.primary{background:#2563eb;border-color:#93c5fd;color:white}
+button:disabled{opacity:.55;cursor:not-allowed}
+#preview{padding:16px;background:#1f2937;border:1px solid #4b5563;border-radius:12px}
+#preview h2{font-size:17px;margin:0 0 8px}#recent{padding-left:22px}
+#recent li{margin:10px 0;overflow-wrap:anywhere}
+.date{display:block;color:#9ca3af;font-size:13px}
+#status{min-height:1.5em;color:#93c5fd}
+</style></head>
+<body><header>
+<h1>Select an Edge profile</h1>
+<p>Preview the bookmark count and recent additions from the import scope. Favorites-bar entries are not included.</p>
+<div id="profiles" class="pill-group" role="group" aria-label="Edge profiles"></div>
+</header><main>
+<section id="preview" aria-live="polite"><p>Loading profiles…</p></section>
+<p><button id="use-profile" class="primary" disabled>Use selected profile and start audit</button></p>
+<p id="status" role="status"></p>
+</main><script>
+let profiles=[];let selected=null;
+const profileButtons=document.querySelector("#profiles");
+const preview=document.querySelector("#preview");
+const useButton=document.querySelector("#use-profile");
+const status=document.querySelector("#status");
+function renderProfiles(){
+ profileButtons.replaceChildren();
+ for(const profile of profiles){
+  const button=document.createElement("button");
+  button.type="button";button.textContent=`${profile.name} (${profile.folder})`;
+  button.setAttribute("aria-pressed",String(profile.folder===selected));
+  button.addEventListener("click",()=>selectProfile(profile));
+  profileButtons.append(button);
+ }
+ if(!profiles.length)preview.textContent="No Edge profiles with bookmarks were found.";
+}
+async function selectProfile(profile){
+ selected=profile.folder;useButton.disabled=true;renderProfiles();
+ preview.textContent="Loading bookmark preview…";status.textContent="";
+ try{
+  const response=await fetch(`/api/profile-preview?folder=${encodeURIComponent(profile.folder)}`);
+  const data=await response.json();if(!response.ok)throw Error(data.error||response.statusText);
+  if(selected!==profile.folder)return;
+  preview.replaceChildren();
+  const heading=document.createElement("h2");
+  heading.textContent=`${data.bookmark_count} bookmarks in other/synced`;
+  preview.append(heading);
+  const list=document.createElement("ol");list.id="recent";
+  for(const bookmark of data.recent_bookmarks){
+   const item=document.createElement("li");item.textContent=bookmark.title;
+   const url=document.createElement("span");url.textContent=bookmark.url;url.className="date";item.append(url);
+   if(bookmark.date_added){const date=document.createElement("time");date.textContent=bookmark.date_added;date.className="date";item.append(date);}
+   list.append(item);
+  }
+  if(!data.recent_bookmarks.length){const empty=document.createElement("p");empty.textContent="No dated bookmarks available.";preview.append(empty);}
+  else{preview.append(list);}
+  useButton.disabled=false;
+ }catch(error){if(selected===profile.folder)preview.textContent=`Could not load preview: ${error.message}`;}
+}
+async function loadProfiles(){
+ try{
+  const response=await fetch("/api/profiles");const data=await response.json();
+  if(!response.ok)throw Error(data.error||response.statusText);
+  profiles=data.profiles;renderProfiles();
+ }catch(error){preview.textContent=`Could not load profiles: ${error.message}`;}
+}
+useButton.addEventListener("click",async()=>{
+ if(!selected)return;
+ useButton.disabled=true;status.textContent="Starting the audit…";
+ try{
+  const response=await fetch("/api/profile-run",{method:"POST",headers:{"Content-Type":"application/json"},
+   body:JSON.stringify({profile:selected})});
+  const result=await response.json();if(!response.ok)throw Error(result.error||response.statusText);
+  status.textContent="Audit running…";
+  const poll=async()=>{
+   try{
+    const jobResponse=await fetch("/api/profile-job");const job=await jobResponse.json();
+    if(job.status==="complete"){location.reload();return;}
+    if(job.status==="failed"){status.textContent=`Audit failed: ${job.message}`;useButton.disabled=false;return;}
+    window.setTimeout(poll,1000);
+   }catch(error){status.textContent=`Waiting for audit status: ${error.message}`;window.setTimeout(poll,1500);}
+  };
+  poll();
+ }catch(error){status.textContent=`Could not start audit: ${error.message}`;useButton.disabled=false;}
+});
+loadProfiles();
+</script></body></html>"""
+
+
+def _profile_review_handler(
+    edge_data_dir: Path,
+    run_profile: Callable[[str], int],
+) -> type[_ReviewHandler]:
+    """Create a review handler that can preview profiles and run an explicit selection."""
+    state = {"status": "idle", "profile": None, "message": ""}
+    state_lock = threading.Lock()
+
+    class _ProfileReviewHandler(_ReviewHandler):
+        def do_GET(self) -> None:
+            if not self._local_request():
+                self.send_error(403)
+                return
+            endpoint = urlparse(self.path).path
+            if endpoint == "/api/profiles":
+                try:
+                    profiles = profile_detect.detect_profiles(edge_data_dir)
+                    self._json(200, {
+                        "profiles": [
+                            {"folder": p.folder, "name": p.name, "bookmark_count": p.bookmark_count}
+                            for p in profiles
+                        ]
+                    })
+                except OSError as exc:
+                    self._json(500, {"error": str(exc)})
+                return
+            if endpoint == "/api/profile-preview":
+                folder = parse_qs(urlparse(self.path).query).get("folder", [""])[0]
+                profile = next(
+                    (p for p in profile_detect.detect_profiles(edge_data_dir) if p.folder == folder),
+                    None,
+                )
+                if profile is None:
+                    self._json(404, {"error": "Profile not found."})
+                    return
+                try:
+                    self._json(200, profile_detect.profile_preview(edge_data_dir, profile))
+                except (OSError, ValueError) as exc:
+                    self._json(400, {"error": str(exc)})
+                return
+            if endpoint == "/api/profile-job":
+                with state_lock:
+                    job = dict(state)
+                self._json(200, job)
+                return
+            if endpoint == "/":
+                with state_lock:
+                    page = _PAGE if state["status"] == "complete" else _PROFILE_PAGE
+                self._html(page)
+                return
+            super().do_GET()
+
+        def do_POST(self) -> None:
+            if not self._local_request():
+                self.send_error(403)
+                return
+            if urlparse(self.path).path != "/api/profile-run":
+                super().do_POST()
+                return
+            if self.headers.get_content_type() != "application/json":
+                self._json(415, {"error": "Content-Type must be application/json"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0 or length > MAX_REQUEST_BYTES:
+                    raise ValueError("invalid profile selection size")
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                folder = payload.get("profile") if isinstance(payload, dict) else None
+                if not isinstance(folder, str) or not folder:
+                    raise ValueError("Choose a profile before starting the audit.")
+            except (json.JSONDecodeError, UnicodeDecodeError, ValueError) as exc:
+                self._json(400, {"error": str(exc)})
+                return
+
+            profile = next(
+                (p for p in profile_detect.detect_profiles(edge_data_dir) if p.folder == folder),
+                None,
+            )
+            if profile is None:
+                self._json(404, {"error": "Profile not found."})
+                return
+            if config.CLASSIFICATION_REPORT.exists():
+                self._json(409, {"error": "A review report already exists; refusing to overwrite it."})
+                return
+            with state_lock:
+                if state["status"] in {"running", "complete"}:
+                    self._json(409, {"error": "An audit has already started for this review session."})
+                    return
+                state.update(status="running", profile=profile.folder, message="")
+            self._json(202, {"started": True})
+
+            def execute() -> None:
+                try:
+                    result = run_profile(profile.folder)
+                except Exception as exc:
+                    print(f"Profile audit failed: {exc}", file=sys.stderr, flush=True)
+                    with state_lock:
+                        state.update(status="failed", message=str(exc))
+                    return
+                with state_lock:
+                    if result == 0:
+                        state.update(status="complete", message="")
+                    else:
+                        state.update(status="failed", message=f"Audit exited with status {result}.")
+
+            threading.Thread(target=execute, daemon=True).start()
+
+    return _ProfileReviewHandler
+
+
+def start_profile_review_server(
+    edge_data_dir: Path,
+    run_profile: Callable[[str], int],
+    port: int = 8765,
+) -> None:
+    """Show a profile picker before the audit, listening exclusively on IPv4 loopback."""
+    handler = _profile_review_handler(edge_data_dir, run_profile)
+    server = ThreadingHTTPServer(("127.0.0.1", port), handler)
+    url = f"http://127.0.0.1:{server.server_port}/"
+    print(f"BookmarkCleanup profile selection: {url}")
+    print("Press Ctrl+C to stop the local profile selector.")
     webbrowser.open(url)
     try:
         server.serve_forever()

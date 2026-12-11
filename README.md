@@ -35,8 +35,14 @@ You can edit `bucket`, `category`, `tags`, or `title` directly in
 For guided review, launch the loopback-only browser interface:
 
 ```bash
-python scripts/main.py --review --profile "Default"
+python scripts/main.py --review
 ```
+
+When no classification report exists and `--profile` is omitted, `--review` opens a profile
+picker first. Select a capsule button to preview the number of `other`/`synced` bookmarks and the
+eight most recently added items; Favorites-bar bookmarks are excluded from this preview. Choose
+**Use selected profile and start audit** to run pass 1 for that profile and continue to review.
+Pass `--profile "Default"` to skip the picker and run against a known profile directly.
 
 Manual-review items appear first. Use the bucket and category menus, search/filter, check
 rows for bulk classification, and save edits to the CSV. Only `bucket`, `category`, `tags`,

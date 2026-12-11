@@ -13,6 +13,7 @@ Set up a modular Python project (`src/bookmark_cleanup/`, `scripts/`, `input/`, 
    * Read each profile's `Preferences` file (`profile.name` and `account_info`) and count the bookmarks in its `Bookmarks` JSON file.
    * Score profiles using bookmark count (~600–800 expected for personal) and email domain signals (boost consumer domains like `gmail.com`, `outlook.com`, `icloud.com`, `proton.me`; penalize corporate hints).
    * Display a table of all detected profiles and counts, prompt for confirmation (supporting `--yes` / `--profile <folder>` for non-interactive runs), and copy *only* the selected personal `Bookmarks` file to `input/Bookmarks_backup.json` (untouched) and `input/Bookmarks_work.json`. Leave work profiles completely untouched and never commit `input/Bookmarks_*.json`.
+   * When `--review` is used before a report exists without `--profile`, show a loopback UI with capsule buttons for detected profiles. Selecting a profile previews its `other`/`synced` bookmark count and eight most recently added items; do not include or count `bookmark_bar`. Confirming the selection starts the audit for that profile.
 
 2. **Exclude Favorites Bar, Deduplicate & Normalize:**
    * Parse `input/Bookmarks_work.json` strictly from `roots.other` and `roots.synced`—**completely ignore `roots.bookmark_bar`** so the Favorites bar is never touched, clipped, or reorganized. (Read `roots.bookmark_bar` read-only solely to skip URLs in `other`/`synced` that already exist on the Favorites bar.)
@@ -68,6 +69,7 @@ Directly editing a large CSV is error-prone and impractical for many ambiguous l
 
 * **Lightweight:** Use Python's standard-library HTTP server and vanilla HTML/JavaScript. Do not add Electron, React, or other runtime dependencies.
 * **Local-only:** Bind only to `127.0.0.1`. Do not expose the interface to the network or add authentication services.
+* **Profile selection:** Before the first audit, provide capsule-style profile buttons and an `other`/`synced` bookmark preview (count plus eight recent additions); selecting a profile starts the existing audit workflow.
 * **Existing format:** Read and save `output/classification_report.csv`; do not introduce a competing database or state format.
 * **Safety:** Validate bucket and category values before writing. Preserve all non-edited columns. Continue to prohibit live Edge writes and project writes outside `path_guard`.
 * **Category management:** Provide the seven defaults above, allow category names to be edited/added/removed in the local UI, persist them in `settings/categories.json`, and reject changes that leave saved report rows assigned to removed or renamed categories.
