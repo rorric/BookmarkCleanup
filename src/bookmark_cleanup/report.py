@@ -26,6 +26,7 @@ COLUMNS = [
     "category",
     "tags",
     "title",
+    "pages",
 ]
 
 
@@ -50,6 +51,7 @@ def write_report(items) -> None:
                 "category": it.category,
                 "tags": "; ".join(it.tags),
                 "title": it.title_final or it.title,
+                "pages": "; ".join(it.pages),
             }
         )
     atomic_write_text(path_guard(CLASSIFICATION_REPORT), buf.getvalue())
@@ -150,6 +152,7 @@ def load_items_from_report(report_path: Path | None = None) -> list[BookmarkItem
                     tags=tags,
                     wayback_url=wayback_url,
                     title_final=title,
+                    pages=[p.strip() for p in (row.get("pages") or "").split(";") if p.strip()],
                 )
             )
     return items

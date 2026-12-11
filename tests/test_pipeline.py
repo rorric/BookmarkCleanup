@@ -693,3 +693,97 @@ def test_archived_and_live_image_downloader_urls(monkeypatch, source_url, src, e
     monkeypatch.setattr(obsidian, "_download_image", fake_download)
     asyncio.run(obsidian._rewrite_images(object(), f"![Picture]({src})", source_url, "note"))
     assert captured == [expected]
+
+
+# --------------------------------------------------------------------------- pages column (bugfix: pages lost on --approve)
+
+def test_pages_lost_on_approve_exploration():
+    """Round-trip test: pages list must survive write_report -> load_items_from_report.
+
+    A BookmarkItem with pages set should come back with the same pages after
+    a CSV round-trip through classification_report.csv.
+    """
+    item = normalize.BookmarkItem(
+        url="https://paginated.example.com/p/1",
+        original_url="https://paginated.example.com/p/1",
+        title="Long Article",
+        date_added="0",
+        original_folder="Blog",
+        bucket="ARTICLE",
+        category="Learn & Research",
+        pages=["https://paginated.example.com/p/1", "https://paginated.example.com/p/2"],
+        flags=["Stitched 2 pages"],
+    )
+    report.write_report([item])
+    items = report.load_items_from_report()
+    assert items[0].pages == [
+        "https://paginated.example.com/p/1",
+        "https://paginated.example.com/p/2",
+    ]
+
+
+def test_pages_round_trip_single_page():
+    """Non-paginated ARTICLE item: pages stays empty on round-trip (preservation)."""
+    item = normalize.BookmarkItem(
+        url="https://single.example.com/article",
+        original_url="https://single.example.com/article",
+        title="Single Page Article",
+        date_added="0",
+        original_folder="Blog",
+        bucket="ARTICLE",
+        category="Learn & Research",
+        pages=[],
+    )
+    report.write_report([item])
+    items = report.load_items_from_report()
+    assert items[0].pages == []
+
+
+def test_pages_old_csv_migration():
+    """CSV written without a pages column deserialises safely with pages == []."""
+    # Build a CSV manually from the OLD COLUMNS (no pages field).
+    old_columns = [c for c in report.COLUMNS if c != "pages"]
+    import csv, io
+    buf = io.StringIO(newline="")
+    writer = csv.DictWriter(buf, fieldnames=old_columns)
+    writer.writeheader()
+    writer.writerow({
+        "original_folder": "Blog",
+        "url": "https://old.example.com/article",
+        "final_or_wayback_url": "https://old.example.com/article",
+        "http_status": "200",
+        "flags": "",
+        "bucket": "ARTICLE",
+        "category": "Learn & Research",
+        "tags": "",
+        "title": "Old Article",
+    })
+    config.path_guard(config.CLASSIFICATION_REPORT).write_text(buf.getvalue(), encoding="utf-8")
+    items = report.load_items_from_report()
+    assert items[0].pages == []
+
+
+def test_save_report_preserves_pages():
+    """save_report must not clobber the pages column (non-editable)."""
+    item = normalize.BookmarkItem(
+        url="https://paginated2.example.com/p/1",
+        original_url="https://paginated2.example.com/p/1",
+        title="Paginated Article",
+        date_added="0",
+        original_folder="Blog",
+        bucket="MANUAL_REVIEW",
+        category="",
+        pages=["https://paginated2.example.com/p/1", "https://paginated2.example.com/p/2"],
+        flags=["Stitched 2 pages"],
+    )
+    report.write_report([item])
+    # Reviewer changes bucket only; pages must survive unchanged.
+    rows = review.read_report()
+    rows[0]["bucket"] = "ARTICLE"
+    rows[0]["category"] = "Learn & Research"
+    saved, errors = review.save_report(rows)
+    assert saved == 1
+    assert not errors
+    result = review.read_report()[0]
+    # pages column must be preserved exactly as written
+    assert result.get("pages") == "https://paginated2.example.com/p/1; https://paginated2.example.com/p/2"
