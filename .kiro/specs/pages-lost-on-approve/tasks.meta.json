@@ -1,0 +1,103 @@
+{
+  "pbtResults": {},
+  "executionHistory": {
+    "1.1 In `tests/test_pipeline.py`, add `test_pages_lost_on_approve_exploration`: write a report for a `BookmarkItem` with `pages=[\"https://example.com/p/1\", \"https://example.com/p/2\"]`, then call `load_items_from_report` and assert `items[0].pages == []` (passes on unfixed code, confirming the bug exists)": [
+      {
+        "executionId": "8994244c-8d31-4cc8-9d7e-b217170b3c59",
+        "chatSessionId": "sess_25143a48-8a72-4b5d-b4c1-86c18eeae903",
+        "timestamp": 1796622800298
+      }
+    ],
+    "2.1 In `tests/test_pipeline.py`, add `test_pages_round_trip_single_page`: write a report for a non-paginated ARTICLE item (`pages=[]`) and assert `load_items_from_report` returns `pages == []`": [
+      {
+        "executionId": "8994244c-8d31-4cc8-9d7e-b217170b3c59",
+        "chatSessionId": "sess_25143a48-8a72-4b5d-b4c1-86c18eeae903",
+        "timestamp": 1796622800754
+      }
+    ],
+    "2.2 In `tests/test_pipeline.py`, add `test_pages_old_csv_migration`: construct a CSV string without a `pages` column, write it directly to the report path, call `load_items_from_report`, and assert `pages == []`": [
+      {
+        "executionId": "8994244c-8d31-4cc8-9d7e-b217170b3c59",
+        "chatSessionId": "sess_25143a48-8a72-4b5d-b4c1-86c18eeae903",
+        "timestamp": 1796622800829
+      }
+    ],
+    "2.3 In `tests/test_pipeline.py`, add `test_save_report_preserves_pages`: write a report with a `pages` value, submit a `save_report` edit that changes only `bucket`, and assert the saved row still has the original `pages` value unchanged": [
+      {
+        "executionId": "8994244c-8d31-4cc8-9d7e-b217170b3c59",
+        "chatSessionId": "sess_25143a48-8a72-4b5d-b4c1-86c18eeae903",
+        "timestamp": 1796622800922
+      }
+    ],
+    "3.1 In `report.py`, append `\"pages\"` to the `COLUMNS` list (after `\"title\"`)": [
+      {
+        "executionId": "8994244c-8d31-4cc8-9d7e-b217170b3c59",
+        "chatSessionId": "sess_25143a48-8a72-4b5d-b4c1-86c18eeae903",
+        "timestamp": 1796622801059
+      }
+    ],
+    "3.2 In `report.write_report`, add `\"pages\": \"; \".join(item.pages)` to the `writer.writerow` dict": [
+      {
+        "executionId": "8994244c-8d31-4cc8-9d7e-b217170b3c59",
+        "chatSessionId": "sess_25143a48-8a72-4b5d-b4c1-86c18eeae903",
+        "timestamp": 1796622801172
+      }
+    ],
+    "4.1 In `report.load_items_from_report`, read `row.get(\"pages\") or \"\"`, split on `\";\"`, strip whitespace, filter empty strings, and pass the resulting list as `pages=` to `BookmarkItem(...)`": [
+      {
+        "executionId": "8994244c-8d31-4cc8-9d7e-b217170b3c59",
+        "chatSessionId": "sess_25143a48-8a72-4b5d-b4c1-86c18eeae903",
+        "timestamp": 1796622801242
+      }
+    ],
+    "5.1 In `selftest.py`, add a second item under `other` with URL `https://article.example.com/p/1` and name `\"Long Article\"`": [
+      {
+        "executionId": "8994244c-8d31-4cc8-9d7e-b217170b3c59",
+        "chatSessionId": "sess_25143a48-8a72-4b5d-b4c1-86c18eeae903",
+        "timestamp": 1796622801315
+      }
+    ],
+    "5.2 In `selftest._fake_load_html`, return HTML with `<link rel='next' href='/p/2'>` and ≥ 150 body words for `article.example.com/p/1`, and HTML with ≥ 150 body words (no `rel=\"next\"`) for `article.example.com/p/2`": [
+      {
+        "executionId": "8994244c-8d31-4cc8-9d7e-b217170b3c59",
+        "chatSessionId": "sess_25143a48-8a72-4b5d-b4c1-86c18eeae903",
+        "timestamp": 1796622801372
+      }
+    ],
+    "5.3 In `run_self_test`, after Pass 1, assert that the CSV row for `https://article.example.com/p/1` has a non-empty `pages` value": [
+      {
+        "executionId": "8994244c-8d31-4cc8-9d7e-b217170b3c59",
+        "chatSessionId": "sess_25143a48-8a72-4b5d-b4c1-86c18eeae903",
+        "timestamp": 1796622801421
+      }
+    ],
+    "5.4 In `run_self_test`, after Pass 2, find the `.md` note for the stitched article and assert it contains `\"---\"` (evidence that both pages were concatenated)": [
+      {
+        "executionId": "8994244c-8d31-4cc8-9d7e-b217170b3c59",
+        "chatSessionId": "sess_25143a48-8a72-4b5d-b4c1-86c18eeae903",
+        "timestamp": 1796622801477
+      }
+    ],
+    "6.1 Convert the exploration test from task 1.1 to assert the **fixed** behaviour (`pages == [\"https://example.com/p/1\", \"https://example.com/p/2\"]`); run `python -m pytest tests/ -q` — all unit tests must pass": [
+      {
+        "executionId": "8994244c-8d31-4cc8-9d7e-b217170b3c59",
+        "chatSessionId": "sess_25143a48-8a72-4b5d-b4c1-86c18eeae903",
+        "timestamp": 1796622801545
+      }
+    ],
+    "6.2 Run `python tests/e2e_fixture.py` — integration fixture must pass": [
+      {
+        "executionId": "8994244c-8d31-4cc8-9d7e-b217170b3c59",
+        "chatSessionId": "sess_25143a48-8a72-4b5d-b4c1-86c18eeae903",
+        "timestamp": 1796622801589
+      }
+    ],
+    "6.3 Run `python scripts/main.py --self-test` — must exit `0` with `SELF-TEST OK`": [
+      {
+        "executionId": "8994244c-8d31-4cc8-9d7e-b217170b3c59",
+        "chatSessionId": "sess_25143a48-8a72-4b5d-b4c1-86c18eeae903",
+        "timestamp": 1796622801640
+      }
+    ]
+  }
+}
