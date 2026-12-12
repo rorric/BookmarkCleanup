@@ -226,6 +226,14 @@ def main(argv=None) -> int:
     edge = args.edge_data_dir or default_edge_data_dir()
     if args.review:
         if not config.CLASSIFICATION_REPORT.exists():
+            if not args.profile and not args.yes:
+                review.start_profile_review_server(
+                    edge,
+                    lambda folder: asyncio.run(
+                        run(False, folder, edge, args.force, auto_yes=True)
+                    ),
+                )
+                return 0
             rc = asyncio.run(run(False, args.profile, edge, args.force, auto_yes=args.yes))
             if rc != 0:
                 return rc
