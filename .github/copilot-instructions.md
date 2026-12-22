@@ -9,8 +9,8 @@ BrowserBookmarkCleaner audits personal Microsoft Edge bookmarks and prepares an 
 ## 1. Branching and commits
 
 - Check `git status --short --branch` before editing. Start from the base assigned by the project manager. For follow-up work on another agent's changes, branch from the revision that contains those changes and record it in the handoff.
-- Use a task-specific branch named `<lowercase-agent-name>/<short-task-description>`. Hyphenate multiword names, as in `github-copilot/fix-review-save`. Never commit directly to `main`, `dev`, or another agent's branch.
-- Keep the diff within the assigned task. Preserve existing edits from other contributors. Use a separate worktree or checkout when another agent is using the same working directory.
+- Use a task-specific branch named `<lowercase-agent-name>/<short-task-description>` in the existing project checkout. Hyphenate multiword names, as in `github-copilot/fix-review-save`. Never commit directly to `main`, `dev`, or another agent's branch.
+- Keep the diff within the assigned task. Preserve existing edits from other contributors. Stay inside the original project folder: do not create linked worktrees or additional checkouts. If another agent is using the checkout, coordinate before editing rather than creating a worktree. In VS Code/Copilot, use the original project folder directly and disable worktree/isolation.
 - For a review-only assignment, report findings with file locations and the behavior affected. Make implementation changes when the assignment includes fixes.
 
 ## 2. Project-specific safeguards
